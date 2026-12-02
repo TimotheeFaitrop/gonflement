@@ -87,7 +87,7 @@ def main(fichier_config):
         flow_ali = crappy.blocks.IOBlock(
             "Flow_controller_alicat", port=mat["port_alicat"],
             startbit=1, databits=8, parity="N", stopbits=1, errorcheck="crc",
-            baudrate=int(mat["baud_alicat"]), timeout=30,
+            baudrate=int(mat["baud_alicat"]), timeout=1,   # s par lecture (30 bloquait l'arrêt de crappy)
             press="relative" if mat["pression_relative"] else "absolue",
             svp=["Pressure", "Volumetric_flow", "Mass_flow"],
             cmd_labels=["cmd"], labels=labels_ali)
@@ -104,7 +104,7 @@ def main(fichier_config):
         # caméra qui ne reçoit plus d'impulsion bloque son processus indéfiniment
         # (appel xiAPI non interruptible) et l'essai ne peut plus s'arrêter.
         attente_ms = int(max(5000, 3000 / float(ess["freq_cam"]) + 2000))
-        commun = dict(camera="XiAPI", config=True,
+        commun = dict(camera="XiAPI", config=True, config_backend="tkinter",
                       save_images=bool(ess["sauver_images"]),
                       img_shape=(taille, taille), img_dtype="uint8",
                       white_spots=False)
@@ -112,13 +112,13 @@ def main(fichier_config):
             save_folder=str(dossier / "video_extenso_right"),
             labels=["tr(s)", "meta_r", "pix_r", "eyy_r", "exx_r"],
             **commun, **{"serial_number": mat["sn_droite"],
-                         "exposure": int(mat["expo_droite"]),
+                         "exposure_time_us": int(mat["expo_droite"]),
                          "trigger": "Hdw after config", "timeout": attente_ms})
         vel = FixedVideoExtenso(
             save_folder=str(dossier / "video_extenso_left"),
             labels=["tl(s)", "meta_l", "pix_l", "eyy_l", "exx_l"],
             **commun, **{"serial_number": mat["sn_gauche"],
-                         "exposure": int(mat["expo_gauche"]),
+                         "exposure_time_us": int(mat["expo_gauche"]),
                          "trigger": "Hdw after config", "timeout": attente_ms})
 
         periode = 1.0 / float(ess["freq_cam"])
@@ -233,14 +233,14 @@ def main(fichier_config):
         crappy.link(b, flux)
 
     if ess.get("graphers_crappy"):
-        g = garder(crappy.blocks.Grapher(("t(s)", "press")))
+        g = garder(crappy.blocks.Grapher(("t(s)", "press"), plotter="mpl", backend="TkAgg"))
         crappy.link(flow_ali, g)
-        g = garder(crappy.blocks.Grapher(("t(s)", "volumetric_flow")))
+        g = garder(crappy.blocks.Grapher(("t(s)", "volumetric_flow"), plotter="mpl", backend="TkAgg"))
         crappy.link(flow_ali, g)
         if ver is not None:
-            g = garder(crappy.blocks.Grapher(("tr(s)", "exx_r"), ("tr(s)", "eyy_r")))
+            g = garder(crappy.blocks.Grapher(("tr(s)", "exx_r"), ("tr(s)", "eyy_r"), plotter="mpl", backend="TkAgg"))
             crappy.link(ver, g)
-            g = garder(crappy.blocks.Grapher(("tl(s)", "exx_l"), ("tl(s)", "eyy_l")))
+            g = garder(crappy.blocks.Grapher(("tl(s)", "exx_l"), ("tl(s)", "eyy_l"), plotter="mpl", backend="TkAgg"))
             crappy.link(vel, g)
 
     print(f"Essai lancé : mode {mode}, {'SIMULATION' if simu else 'matériel réel'}",

@@ -116,6 +116,35 @@ def _coins(sc, spec, image):
     return {int(k): np.asarray(v, float) for k, v in zip(np.ravel(det.charuco_ids), xy)}
 
 
+def paires_inclinees(dossier, sous_gauche="video_extenso_left", sous_droite="video_extenso_right"):
+    """Paires (gauche, droite) d'un dossier de vues inclinées, appariées par nom de fichier.
+
+    Une image sans partenaire de même nom de l'autre côté est ignorée (signalée)."""
+    if not dossier:
+        return []
+    d = Path(dossier)
+    g = {p.name: p for p in _images_dossier(d / sous_gauche)}
+    dr = {p.name: p for p in _images_dossier(d / sous_droite)}
+    seules = sorted(set(g) ^ set(dr))
+    if seules:
+        print(f"Vues inclinées sans partenaire de l'autre caméra (ignorées) : {seules}", flush=True)
+    noms = sorted(set(g) & set(dr), key=lambda n: _cle_nom(Path(n)))
+    return [(g[n], dr[n]) for n in noms]
+
+
+def verifier_vue(gauche, droite, legacy=None):
+    """Coins de la mire vus par chaque caméra et en commun sur une vue (pour l'acquisition)."""
+    sc = importer_stereocomplex()
+    if legacy is None:
+        legacy = format_mire([gauche, droite], n_test=2)
+    spec = spec_mire(legacy)
+    ids = []
+    for im in (gauche, droite):
+        det = sc.detect_charuco_corners(image=im, board=spec)
+        ids.append(set() if det is None else {int(k) for k in np.ravel(det.charuco_ids)})
+    return len(ids[0]), len(ids[1]), len(ids[0] & ids[1])
+
+
 # ---------------------------------------------------------------- calibration
 
 def _transformation_affine(P, T):
@@ -135,7 +164,7 @@ def _transformation_rigide(P, T):
 
 
 def calibrer(path_images, z_list, dossier_sortie, nmax=10, legacy=None, figures=True,
-             sous_dossiers=None, afficher=False):
+             sous_dossiers=None, afficher=False, vues_inclinees=None):
     """Calibre la paire de caméras avec StereoComplex à partir des images de la mire.
 
     path_images   dossier contenant video_extenso_left et video_extenso_right
@@ -145,6 +174,11 @@ def calibrer(path_images, z_list, dossier_sortie, nmax=10, legacy=None, figures=
     legacy        format de la mire ; None = détecté sur quelques images
     sous_dossiers (gauche, droite) : noms des sous-dossiers des caméras ; None = video_extenso_left / _right
     afficher      ouvre les figures à la fin (sinon elles sont seulement enregistrées)
+    vues_inclinees  dossier de paires supplémentaires (mêmes sous-dossiers gauche / droite) où la
+                  mire est inclinée ou tournée, sans hauteur connue. Elles servent uniquement à
+                  l'ajustement du modèle de rayons : des plans tous parallèles décrivent mal la
+                  focale et la profondeur, des vues inclinées les contraignent. Le repère et les
+                  écarts en mm restent calculés sur les seuls plans z.
     Renvoie le dictionnaire du bilan (écrit aussi dans bilan_calibration.json).
     """
     sc = importer_stereocomplex()
@@ -164,18 +198,30 @@ def calibrer(path_images, z_list, dossier_sortie, nmax=10, legacy=None, figures=
 
     paires = [sc.StereoImagePair(left_path=g, right_path=d, frame_id=k)
               for k, (g, d) in enumerate(zip(gauches, droites))]
-    print(f"StereoComplex : calibration sur {len(paires)} paires, ordre de Zernike {nmax} "
-          "(quelques minutes)...", flush=True)
+    n_plans = len(paires)
+    inclines = paires_inclinees(vues_inclinees, sg, sd)
+    paires += [sc.StereoImagePair(left_path=g, right_path=d, frame_id=n_plans + k)
+               for k, (g, d) in enumerate(inclines)]
+    print(f"StereoComplex : calibration sur {n_plans} plans z"
+          + (f" + {len(inclines)} vues inclinées" if inclines else "")
+          + f", ordre de Zernike {nmax} (quelques minutes)...", flush=True)
     from stereocomplex.api import fit_stereo_central_rayfield_from_image_pairs
     res = fit_stereo_central_rayfield_from_image_pairs(
         image_pairs=paires, board=spec, method2d="rayfield_tps_robust", nmax=int(nmax),
         export_model_dir=dossier_sortie)
     modele, rapport = res.model, res.report
-    utilises = [int(k) for k in rapport.used_frame_ids]
-    ecartes = [k + 1 for k in range(len(paires)) if k not in utilises]
-    print(f"Plans utilisés : {len(utilises)} sur {len(paires)}"
+    tous = {int(k) for k in rapport.used_frame_ids}
+    utilises = sorted(k for k in tous if k < n_plans)            # plans z : repère et écarts en mm
+    ecartes = [k + 1 for k in range(n_plans) if k not in tous]
+    inclines_ok = sorted(k - n_plans for k in tous if k >= n_plans)
+    inclines_ecartes = [k + 1 for k in range(len(inclines)) if k not in inclines_ok]
+    print(f"Plans utilisés : {len(utilises)} sur {n_plans}"
           + (f" ; écartés (mire non détectée sur les deux caméras) : plans n° {ecartes}" if ecartes else ""),
           flush=True)
+    if inclines:
+        print(f"Vues inclinées utilisées : {len(inclines_ok)} sur {len(inclines)}"
+              + (f" ; écartées (mire non vue par les deux caméras) : vues n° {inclines_ecartes}"
+                 if inclines_ecartes else ""), flush=True)
 
     # coins de la mire triangulés sur chaque plan -> repère de Pycaso
     P, T, plan = [], [], []
@@ -209,7 +255,9 @@ def calibrer(path_images, z_list, dossier_sortie, nmax=10, legacy=None, figures=
                 for k in np.unique(plan)}
     bilan = {
         "methode": "StereoComplex", "nmax": int(nmax), "format_mire": "legacy" if legacy else "nouveau",
-        "plans": len(paires), "plans_utilises": len(utilises), "plans_ecartes": ecartes,
+        "plans": n_plans, "plans_utilises": len(utilises), "plans_ecartes": ecartes,
+        "vues_inclinees": len(inclines), "vues_inclinees_utilisees": len(inclines_ok),
+        "vues_inclinees_ecartees": inclines_ecartes,
         "image_largeur_px": int(rapport.image_width_px), "image_hauteur_px": int(rapport.image_height_px),
         "skew_rms_mm": float(rapport.train_skew_rms_mm), "skew_p95_mm": float(rapport.train_skew_p95_mm),
         "rms_x_mm": float(np.sqrt((ecart[:, 0] ** 2).mean())),
@@ -288,6 +336,16 @@ class Modele3D:
     def dims(self):
         """[lignes g, colonnes g, lignes d, colonnes d], comme taille_cameras de stereo_3d."""
         return [self.hauteur, self.largeur, self.hauteur, self.largeur]
+
+    def ecarts(self, L, R):
+        """Distance (mm) entre le rayon gauche et le rayon droit de chaque paire de pixels :
+        ~0 pour une vraie correspondance, grande pour deux taches différentes."""
+        L, R = np.asarray(L, float).reshape(-1, 2), np.asarray(R, float).reshape(-1, 2)
+        e = np.full(len(L), np.nan)
+        ok = np.isfinite(L).all(1) & np.isfinite(R).all(1)
+        if ok.any():
+            e[ok] = self.modele.triangulate(L[ok], R[ok])[1]
+        return e
 
     def triangulation(self, L, R, ecart_max_mm=None):
         """Points 3D (3, n) pour les pixels L (gauche) et R (droite), tableaux (n, 2) en (colonne, ligne).

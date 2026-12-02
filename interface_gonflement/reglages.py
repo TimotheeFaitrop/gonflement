@@ -92,6 +92,7 @@ DEFAUTS = {
         "iterations": 10,
         "deplacer_metadata": False,
         "afficher_3d": True,
+        "vues_inclinees": True,           # ajouter <essai>/Vues_inclinees au calcul StereoComplex
     },
 }
 

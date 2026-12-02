@@ -170,7 +170,7 @@ def acquisition(cfg):
     crappy.link(seq, cams)       # « impulsion envoyée » : la caméra lit alors ses images
     if cal.get("graphe_hauteur", True):
         # comme calib_crappy_V2 : courbe de la hauteur du plateau pendant l'acquisition
-        graph_mot = crappy.blocks.Grapher(("t(s)", "position"))
+        graph_mot = crappy.blocks.Grapher(("t(s)", "position"), plotter="mpl", backend="TkAgg")
         _BLOCS.append(graph_mot)
         crappy.link(mot, graph_mot)
     crappy.start(no_raise=True)
@@ -190,6 +190,7 @@ def acquisition(cfg):
 
 EXT_IMAGES = (".tif", ".tiff", ".png", ".bmp", ".jpg", ".jpeg")
 CACHE_PYCASO = ("all_X_", "all_xth_", "nb_pts_")      # détections mises en cache par Pycaso
+DOSSIER_VUES_INCLINEES = "Vues_inclinees"
 TAGS = {"Lagrange": "Lpform_{}", "Soloff": "Spform_{}", "Zernike": "nZ_{}", "StereoComplex": "SC_{}"}
 
 
@@ -340,6 +341,19 @@ def resume_detection(resultats, n_plans):
               f"la mire non vu) : plans n° {[r + 1 for r in rejet]}", flush=True)
 
 
+def dossier_vues_inclinees(cal, dossier):
+    """<essai>/Vues_inclinees (à côté de Mesure et results_calib), si la case est cochée."""
+    vues = Path(dossier).resolve().parent / DOSSIER_VUES_INCLINEES
+    if not cal.get("vues_inclinees", True):
+        print("Vues inclinées : non utilisées (case décochée)", flush=True)
+        return None
+    if not vues.is_dir():
+        print(f"Vues inclinées : aucune ({vues} absent)", flush=True)
+        return None
+    print(f"Vues inclinées : {vues}", flush=True)
+    return vues
+
+
 def calcul_stereocomplex(cal, dossier, z, g, d):
     """Calibration StereoComplex (stereo_complex.py) : modèle de rayons de la paire de caméras,
     avec le passage au repère de la mire utilisé par tout le reste de la chaîne."""
@@ -352,7 +366,8 @@ def calcul_stereocomplex(cal, dossier, z, g, d):
     print(f"Mire au format {'ancien (legacy)' if legacy else 'nouveau'}", flush=True)
     figures_en_svg()
     try:
-        bilan = scx.calibrer(dossier, np.asarray(z, float), resultats, nmax=nmax, legacy=legacy)
+        bilan = scx.calibrer(dossier, np.asarray(z, float), resultats, nmax=nmax, legacy=legacy,
+                             vues_inclinees=dossier_vues_inclinees(cal, dossier))
     except (RuntimeError, ValueError) as e:
         sys.exit(f"ERREUR : {e}")
     print(f"Résultats dans {resultats}")

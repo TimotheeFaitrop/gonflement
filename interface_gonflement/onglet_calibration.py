@@ -45,6 +45,7 @@ class OngletCalibration(ttk.Frame):
         self.plans(a.cadre(g, "1. Plans z (mm)"))
         self.reglage(a.cadre(g, "2. Réglage du plateau et des caméras"))
         self.acquisition(a.cadre(g, "3. Acquisition des images (plan par plan)"))
+        self.vues_inclinees(a.cadre(g, "3 bis. Vues inclinées de la mire (StereoComplex)"))
         self.methode(a.cadre(g, "4. Méthode et calcul (StereoComplex / Pycaso)"))
 
     # ----------------------------------------------------------------- 1
@@ -356,6 +357,84 @@ class OngletCalibration(ttk.Frame):
         a.preparer_cameras(lambda: a.lancer(
             "Acquisition calibration", [a.python(), "-u", str(a.ICI / "lancer_calibration.py"),
                                         "acquisition", str(fichier)], sur_ligne=sur_ligne, sur_fin=fin))
+
+    # ----------------------------------------------------------------- 3 bis
+    def vues_inclinees(self, f):
+        """Paires d'images de la mire tenue inclinée / tournée, ajoutées au calcul StereoComplex."""
+        a = self.app
+        a.note(f, 0, "Des plans tous parallèles (plateau en Z) contraignent mal la focale et la "
+                     "profondeur. Ajouter 10 à 20 vues où la mire est inclinée (jusqu'à ~30°) et "
+                     "tournée dans plusieurs directions, entièrement visible des deux caméras, "
+                     "immobile pendant la prise. Elles servent à l'ajustement du modèle ; le repère "
+                     "et les écarts en mm restent calculés sur les plans z.", 620)
+        b = ttk.Frame(f)
+        b.grid(row=1, column=0, columnspan=4, sticky="w", padx=4, pady=4)
+        ttk.Button(b, text="Prendre une vue inclinée", command=self.prendre_vue_inclinee
+                   ).pack(side="left", padx=3)
+        ttk.Button(b, text="Supprimer la dernière", command=self.supprimer_vue_inclinee
+                   ).pack(side="left", padx=3)
+        ttk.Button(b, text="Ouvrir le dossier",
+                   command=lambda: a.ouvrir(self._dossier_vues())).pack(side="left", padx=3)
+        self.lbl_vues = a.note(f, 2, "", 620)
+        a.case(f, 3, "Utiliser les vues inclinées dans le calcul StereoComplex",
+               "calibration.vues_inclinees")
+        a.v("calibration.dossier_images").trace_add("write", lambda *_: self._maj_vues())
+        self._maj_vues()
+
+    def _dossier_vues(self):
+        d = self.app.chemin(self.app.v("calibration.dossier_images").get().strip() or ".")
+        return d.parent / "Vues_inclinees"
+
+    def _vues(self):
+        """Noms des vues complètes (présentes à gauche ET à droite)."""
+        d = self._dossier_vues()
+        noms = [{p.name for p in (d / f"video_extenso_{c}").glob("vue_*")} for c in ("left", "right")]
+        return sorted(noms[0] & noms[1])
+
+    def _maj_vues(self):
+        if hasattr(self, "lbl_vues"):
+            n = len(self._vues())
+            self.lbl_vues.configure(text=f"{n} vue(s) inclinée(s) dans {self._dossier_vues()}")
+
+    def prendre_vue_inclinee(self):
+        a = self.app
+        if not a.sauver_reglages():
+            return
+        if a.reglages["materiel"]["simulation"]:
+            return a.log("[simulation] Vue inclinée : pas de caméra", "alerte")
+        dossier = self._dossier_vues()
+        photos = {}
+
+        def sur_ligne(l):
+            if l.startswith("PHOTO="):
+                nom, chemin = l.split("=", 1)[1].split("|", 1)
+                photos[nom] = chemin
+
+        def fin(code):
+            self._maj_vues()
+            if photos:
+                self._montrer_photo(photos, dossier)
+
+        a.preparer_cameras(lambda: a.lancer(
+            "Vue inclinée de la mire", [a.python(), "-u", str(a.ICI / "outils_machine.py"),
+                                        "vue_inclinee", a.v("materiel.sn_gauche").get(),
+                                        a.v("materiel.sn_droite").get(),
+                                        a.v("calibration.expo_gauche").get(),
+                                        a.v("calibration.expo_droite").get(), str(dossier)],
+            sur_ligne=sur_ligne, sur_fin=fin))
+
+    def supprimer_vue_inclinee(self):
+        vues = self._vues()
+        if not vues:
+            return messagebox.showinfo("Vues inclinées", "Aucune vue à supprimer")
+        nom = vues[-1]
+        if not messagebox.askyesno("Vues inclinées", f"Supprimer la vue {nom} (gauche et droite) ?"):
+            return
+        d = self._dossier_vues()
+        for c in ("left", "right"):
+            (d / f"video_extenso_{c}" / nom).unlink(missing_ok=True)
+        self.app.log(f"Vue inclinée {nom} supprimée", "info")
+        self._maj_vues()
 
     def document(self):
         a = self.app

@@ -34,7 +34,7 @@ Le banc stéréo simulé (pour tester sans matériel) est dans simulation.py.
 
 import sys
 from collections import deque
-from itertools import combinations
+from itertools import combinations, permutations
 from pathlib import Path
 
 import numpy as np
@@ -116,8 +116,12 @@ class CalculDeformation:
     """Garde l'appariement et l'état initial, calcule la déformation à chaque image."""
 
     def __init__(self, identifier, hauteur, largeur, rotation_droite=True,
-                 composante="toutes"):
+                 composante="toutes", ecart=None):
         self.identifier = identifier          # f(L(n,2), R(n,2)) -> x, y, z
+        # ecart : f(L(n,2), R(n,2)) -> distance (mm) entre les deux rayons de chaque paire.
+        # Si fourni, l'appariement est celui qui rend les rayons concourants (géométrie
+        # réelle des caméras) au lieu de l'hypothèse « droite tournée de 180° ».
+        self.ecart = ecart
         self.h, self.w = hauteur, largeur
         self.rotation_droite = rotation_droite
         self.composante = composante
@@ -125,20 +129,67 @@ class CalculDeformation:
         self.P0 = None
         self.messages = []
 
+    def _apparier_par_rayons(self, L, R):
+        """Appariement qui minimise l'écart entre rayons gauche et droit (toutes permutations).
+
+        Renvoie (ri, ci, écarts mm) ou None si non applicable (nombres de taches différents,
+        trop de taches pour tout essayer)."""
+        n = len(L)
+        if self.ecart is None or n != len(R) or n < 2 or n > 7:
+            return None
+        ri = np.arange(n)
+        meilleur = None
+        for perm in permutations(range(n)):
+            ci = np.array(perm)
+            e = np.asarray(self.ecart(L[ri], R[ci]), float)
+            x, y, z = self.identifier(L[ri], R[ci])
+            z = np.ravel(z)
+            if not (np.isfinite(e).all() and np.isfinite(z).all()):
+                continue
+            # rayons concourants (écart ~0) ET taches à des profondeurs voisines : deux taches sur
+            # la même ligne épipolaire donnent aussi des rayons concourants une fois échangées,
+            # mais l'une passe alors loin devant et l'autre loin derrière la membrane
+            score = float(np.median(e) + np.std(z))
+            if meilleur is None or score < meilleur[0]:
+                meilleur = (score, ci, e)
+        if meilleur is None:
+            return None
+        return ri, meilleur[1], meilleur[2]
+
     def _initialiser(self, L, R):
         self.ri, self.ci, res = apparier(L, R, self.h, self.w, self.rotation_droite)
         if len(self.ri) < 2:
             raise ValueError("Il faut au moins 2 taches appariées")
-        P = self._points(L, R)
         espacement = min(np.linalg.norm(L[a] - L[b]) for a, b in
                          combinations(range(len(L)), 2))
-        self.messages.append(
-            f"Appariement gauche->droite : {dict(zip(self.ri.tolist(), self.ci.tolist()))}, "
-            f"résidu max {res.max():.1f} px (espacement mini {espacement:.0f} px)")
-        if res.max() > 0.35 * espacement:
-            self.messages.append("ATTENTION : appariement douteux (résidu grand devant "
-                                 "l'espacement des taches) : vérifier les taches "
-                                 "sélectionnées et l'option « droite tournée de 180° »")
+        par_rayons = self._apparier_par_rayons(L, R)
+        if par_rayons is not None:
+            ri, ci, e = par_rayons
+            e_image = np.asarray(self.ecart(L[self.ri], R[self.ci]), float)
+            if not np.array_equal(ci[np.argsort(ri)], self.ci[np.argsort(self.ri)]):
+                self.messages.append(
+                    "ATTENTION : l'appariement « droite tournée de 180° » "
+                    f"({dict(zip(self.ri.tolist(), self.ci.tolist()))}, écart des rayons "
+                    f"{np.nanmedian(e_image):.2f} mm) ne correspond pas à la géométrie des caméras : "
+                    "appariement par les rayons retenu (sinon la déformation est fausse, "
+                    "voire négative)")
+            self.ri, self.ci = ri, ci
+            self.messages.append(
+                f"Appariement gauche->droite (rayons) : {dict(zip(ri.tolist(), ci.tolist()))}, "
+                f"écart des rayons par tache (mm) : {np.array2string(e, precision=3)}")
+            if np.nanmax(e) > 0.05 * self._taille_mire_mm(L, R):
+                self.messages.append("ATTENTION : rayons gauche et droit éloignés même avec le "
+                                     "meilleur appariement : taches différentes vues par les deux "
+                                     "caméras, ou modèle StereoComplex d'une autre position des caméras")
+        else:
+            self.messages.append(
+                f"Appariement gauche->droite : {dict(zip(self.ri.tolist(), self.ci.tolist()))}, "
+                f"résidu max {res.max():.1f} px (espacement mini {espacement:.0f} px)")
+            if res.max() > 0.35 * espacement:
+                self.messages.append("ATTENTION : appariement douteux (résidu grand devant "
+                                     "l'espacement des taches) : vérifier les taches "
+                                     "sélectionnées et l'option « droite tournée de 180° »")
+        P = self._points(L, R)
         if not np.all(np.isfinite(P)):
             raise ValueError("Points 3D non finis à la première image (étalonnage ?)")
         self.P0 = P
@@ -152,6 +203,15 @@ class CalculDeformation:
             "Points 3D initiaux (mm) : " + "; ".join(
                 f"({a:.2f}, {b:.2f}, {c:.2f})" for a, b, c in P)
             + f" — dispersion en z {np.ptp(P[:, 2]):.2f} mm")
+
+    def _taille_mire_mm(self, L, R):
+        """Plus grande distance entre taches (mm), pour juger l'écart des rayons."""
+        P = self._points(L, R)
+        ok = np.isfinite(P).all(1)
+        if ok.sum() < 2:
+            return np.inf
+        P = P[ok]
+        return max(np.linalg.norm(P[a] - P[b]) for a, b in combinations(range(len(P)), 2))
 
     def _points(self, L, R):
         x, y, z = self.identifier(L[self.ri], R[self.ci])
@@ -194,6 +254,11 @@ class StereoDeformation(crappy.blocks.Block):
         super().__init__()
         self.freq = freq
         self.fichier = str(fichier_constantes)
+        if self.fichier.lower().endswith(".json") and methode != "StereoComplex":
+            # model.json = modèle StereoComplex, quel que soit le choix de l'onglet Essai
+            print(f"ATTENTION : {self.fichier} est un modèle StereoComplex, méthode 3D "
+                  f"« {methode} » remplacée par « StereoComplex »", flush=True)
+            methode = "StereoComplex"
         self.methode = methode
         self.degre = degre or degre_depuis_chemin(
             fichier_constantes, {"Zernike": 12, "StereoComplex": 10}.get(methode, 4))
@@ -222,13 +287,16 @@ class StereoDeformation(crappy.blocks.Block):
             def identifier(L, R):
                 return modele.triangulation(L, R)
             self.calcul = CalculDeformation(identifier, self.dims[0], self.dims[1],
-                                            self.rotation_droite, self.composante)
+                                            self.rotation_droite, self.composante,
+                                            ecart=modele.ecarts)
             self.gauche = deque(maxlen=200)
             self.droite = deque(maxlen=200)
             self.erreurs = 0
             return
         pcs = importer_pycaso()
-        A = np.load(self.fichier)
+        # constantes écrites par notre propre calibration Pycaso : tableau d'objets
+        # possible (np.save d'une liste), refusé par défaut depuis numpy 1.16.3
+        A = np.load(self.fichier, allow_pickle=True)
         if self.dims is None:
             self.dims, origine = taille_cameras(self.fichier, self.taille_image)
         else:

@@ -16,33 +16,48 @@ from crappy.blocks import VideoExtenso
 from crappy.camera.meta_camera.camera_setting import camera_scale_setting
 
 class FixedVideoExtenso(VideoExtenso):
-    """VideoExtenso qui contourne l'erreur 'bounds equal' des caméras XiAPI."""
+    """VideoExtenso qui contourne l'erreur 'bounds equal' des caméras XiAPI.
+
+    Image pleine (2048 x 2048) : le décalage x_offset / y_offset ne peut valoir que 0,
+    et crappy refuse un réglage dont les deux bornes sont égales. Crappy fait ce test
+    à trois endroits : Camera.add_scale_setting (création, crappy >= 2.1),
+    CameraScaleSetting.__init__ (crappy 2.0) et CameraScaleSetting.reload (à chaque
+    changement de largeur / hauteur d'image, à l'ouverture puis dans la fenêtre de
+    configuration). Les trois sont adaptés pour tout le processus du bloc : ce
+    processus ne pilote que cette caméra, et la fenêtre de configuration tourne
+    après prepare(), on ne restaure donc pas les originaux."""
 
     def prepare(self) -> None:
-        # Sauvegarde du constructeur original
-        original_init = camera_scale_setting.CameraScaleSetting.__init__
+        from crappy.camera.meta_camera.camera import Camera
+        Setting = camera_scale_setting.CameraScaleSetting
+        original_add = Camera.add_scale_setting
+        original_init = Setting.__init__
+        original_reload = Setting.reload
 
-        def patched_init(self, name, lowest, highest, getter=None, setter=None,
-                         default=None, step=None):
-            # Ajustement des bornes égales
+        def elargir(name, lowest, highest):
             if lowest == highest:
-                if isinstance(lowest, int):
-                    highest = lowest + 1
-                else:
-                    highest = lowest + 1e-6
-                print(f"[FixedVideoExtenso] bounds equal for '{name}', "
-                      f"adjusted highest to {highest}")
-            original_init(self, name, lowest, highest, getter, setter,
-                          default, step)
+                highest = lowest + 1 if isinstance(lowest, int) else lowest + 1e-6
+                print(f"[FixedVideoExtenso] bornes égales pour '{name}', "
+                      f"borne haute portée à {highest}", flush=True)
+            return highest
 
-        # Remplacement temporaire
-        camera_scale_setting.CameraScaleSetting.__init__ = patched_init
+        def patched_add(cam, name, lowest, highest, *args, **kwargs):
+            return original_add(cam, name, lowest, elargir(name, lowest, highest),
+                                *args, **kwargs)
 
-        try:
-            super().prepare()
-        finally:
-            # Restauration après la préparation
-            camera_scale_setting.CameraScaleSetting.__init__ = original_init
+        def patched_init(setting, name, lowest, highest, *args, **kwargs):   # crappy 2.0
+            original_init(setting, name, lowest, elargir(name, lowest, highest),
+                          *args, **kwargs)
+
+        def patched_reload(setting, lowest, highest, *args, **kwargs):
+            return original_reload(setting, lowest,
+                                   elargir(setting.name, lowest, highest),
+                                   *args, **kwargs)
+
+        Camera.add_scale_setting = patched_add
+        Setting.__init__ = patched_init
+        Setting.reload = patched_reload
+        super().prepare()
 
 
 
@@ -269,7 +284,8 @@ if pymodbus.__version__=='3.9.0':
             baudrate=self.baudrate,
             stopbits=self.stopbits,
             parity=self.parity,
-            timeout=self.timeout
+            timeout=self.timeout,
+            retries=1   # sinon un Alicat muet bloque timeout x 3 essais à chaque lecture
         )
 
         if not self.client.connect():
@@ -280,9 +296,8 @@ if pymodbus.__version__=='3.9.0':
         if self.press == 'relative':
             response = self.client.read_holding_registers(
                 address=self.address_list['Pressure'][0],
-                count=self.address_list['Pressure'][1],
-                unit=1
-            )
+                count=self.address_list['Pressure'][1]
+            )   # « unit=1 » n'existe plus dans pymodbus 3.9 (esclave 1 par défaut)
             if not response.isError():
                 self.P0 = self._decode_float(response.registers)
             else:
@@ -312,11 +327,16 @@ if pymodbus.__version__=='3.9.0':
                                         )
 
     def close(self):
-        zero_cmd = 0.0
-        registers = self._encode_float(zero_cmd)
-        self.client.write_registers(address=1009, values=registers
-                                    )
-        self.client.close()
+        # appelé aussi quand open() a échoué : ne doit ni planter ni bloquer l'arrêt de crappy
+        client = getattr(self, "client", None)
+        if client is None:
+            return
+        try:
+            client.write_registers(address=1009, values=self._encode_float(0.0))
+        except Exception as e:
+            print(f"[Alicat] consigne 0 non envoyée à l'arrêt : {e}", flush=True)
+        finally:
+            client.close()
 
     def _decode_float(self, registers, byte_order='big', word_order='big'):
       # Changer l'ordre des mots (registres) si nécessaire
@@ -525,7 +545,7 @@ if __name__ == "__main__":
                                     labels=['tr(s)', 'meta_r', 'pix_r', 'eyy_r', 'exx_r'],
                                     white_spots=False,
                                     **{"serial_number": "14482450",
-                                        "exposure": 41389,
+                                        "exposure_time_us": 41389,
                                         "trigger": "Hdw after config"})
 
     vel = crappy.blocks.VideoExtenso(camera='XiAPI',
@@ -537,7 +557,7 @@ if __name__ == "__main__":
                                     labels=['tl(s)', 'meta_l', 'pix_l', 'eyy_l', 'exx_l'],
                                     white_spots=False,
                                     **{"serial_number": "32482550",
-                                        "exposure": 31740,
+                                        "exposure_time_us": 31740,
                                         "trigger": "Hdw after config"})"""
 
     ver = FixedVideoExtenso(camera='XiAPI',
@@ -549,7 +569,7 @@ if __name__ == "__main__":
                             labels=['tr(s)', 'meta_r', 'pix_r', 'eyy_r', 'exx_r'],
                             white_spots=False,
                             **{"serial_number": "14482450",
-                            "exposure": 41389,
+                            "exposure_time_us": 41389,
                             "trigger": "Hdw after config"})
 
     vel = FixedVideoExtenso(camera='XiAPI',
@@ -561,7 +581,7 @@ if __name__ == "__main__":
                             labels=['tl(s)', 'meta_l', 'pix_l', 'eyy_l', 'exx_l'],
                             white_spots=False,
                             **{"serial_number": "32482550",
-                            "exposure": 31740,
+                            "exposure_time_us": 31740,
                             "trigger": "Hdw after config"})
 
 

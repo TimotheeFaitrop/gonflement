@@ -10,6 +10,7 @@
     python outils_machine.py changer_origine PORT_IMPRIMANTE Z
     python outils_machine.py test_hauteur SN_GAUCHE SN_DROITE EXPO_G EXPO_D PORT_IMPRIMANTE
     python outils_machine.py photo SN_GAUCHE SN_DROITE EXPO_G EXPO_D DOSSIER
+    python outils_machine.py vue_inclinee SN_GAUCHE SN_DROITE EXPO_G EXPO_D DOSSIER
     python outils_machine.py debit_zero PORT_ALICAT BAUD
 """
 
@@ -105,6 +106,59 @@ def photo(sn_g, sn_d, expo_g, expo_d, dossier):
             _fermer_camera(c)
     if any(v is None for v in vues):
         sys.exit(1)
+
+
+def vue_inclinee(sn_g, sn_d, expo_g, expo_d, dossier):
+    """Une paire d'images de la mire inclinée pour la calibration StereoComplex.
+
+    Enregistrée sous DOSSIER/video_extenso_left/vue_NNN.tiff et DOSSIER/video_extenso_right/
+    vue_NNN.tiff (même nom des deux côtés : c'est ce qui apparie les images), puis vérifiée :
+    nombre de coins de la mire vus par chaque caméra et en commun."""
+    import re
+    import cv2
+    from pathlib import Path
+    dossier = Path(dossier)
+    rep_g, rep_d = dossier / "video_extenso_left", dossier / "video_extenso_right"
+    rep_g.mkdir(parents=True, exist_ok=True)
+    rep_d.mkdir(parents=True, exist_ok=True)
+    deja = [int(m.group(1)) for p in list(rep_g.glob("vue_*")) + list(rep_d.glob("vue_*"))
+            if (m := re.match(r"vue_(\d+)", p.name))]
+    n = max(deja, default=0) + 1
+    nom = f"vue_{n:03d}.tiff"
+    chemins = {}
+    for cote, sn, expo, rep in (("gauche", sn_g, expo_g, rep_g), ("droite", sn_d, expo_d, rep_d)):
+        try:
+            c, img = _ouvrir_camera(sn, expo)
+        except Exception as e:
+            print(f"Caméra {cote} ({sn}) INDISPONIBLE : {e}", flush=True)
+            break
+        try:
+            c.get_image(img, timeout=int(expo) // 1000 + 3000)
+            chemins[cote] = rep / nom
+            cv2.imwrite(str(chemins[cote]), img.get_image_data_numpy())
+            print(f"PHOTO={cote}|{chemins[cote]}", flush=True)
+        except Exception as e:
+            print(f"Caméra {cote} ({sn}) : aucune image ({e})", flush=True)
+            break
+        finally:
+            _fermer_camera(c)
+    if len(chemins) != 2:
+        for f in chemins.values():          # pas de vue à moitié : elle serait ignorée au calcul
+            f.unlink(missing_ok=True)
+        sys.exit("Vue non enregistrée (une caméra n'a pas répondu)")
+    print(f"Vue inclinée n° {n} enregistrée dans {dossier}", flush=True)
+    try:
+        import stereo_complex
+        ng, nd, nc = stereo_complex.verifier_vue(chemins["gauche"], chemins["droite"])
+    except Exception as e:
+        print(f"(vérification de la mire impossible : {e})", flush=True)
+        return
+    print(f"Coins de la mire : gauche {ng}, droite {nd}, vus par les deux {nc}", flush=True)
+    if nc < 10:
+        print(f"ATTENTION : vue n° {n} peu exploitable (moins de 10 coins vus par les deux caméras) : "
+              "la mire doit être entièrement visible des deux caméras. Supprimer cette vue et "
+              "recommencer.", flush=True)
+    print(f"VUE={n}|{nc}", flush=True)
 
 
 def aller_z(port, z, avec_origine=False):
@@ -349,6 +403,8 @@ if __name__ == "__main__":
         test_hauteur(*args[:7])
     elif action == "photo":
         photo(*args[:5])
+    elif action == "vue_inclinee":
+        vue_inclinee(*args[:5])
     elif action == "test_cameras":
         test_cameras(*args)
     elif action == "debit_zero":
