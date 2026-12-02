@@ -18,7 +18,7 @@ try:
 except Exception:  # matplotlib absent : pas de courbes
     Figure = None
 
-SERIES = ("press", "volumetric_flow", "debit_cmd", "cible", "eps")
+SERIES = ("press", "mass_flow", "debit_cmd", "cible", "eps")
 
 
 _GARDER = object()      # « ne pas toucher à la limite de pression » (différent de None = aucune limite)
@@ -65,12 +65,12 @@ class Courbes(ttk.Frame):
         for a in self.axes:
             a.clear()
         a1.set_ylabel("Pression")
-        a2.set_ylabel("Débit (mL/min)")
+        a2.set_ylabel("Débit (NLPM)")
         a3.set_ylabel("Déformation (%)")
         a3.set_xlabel("Temps (s)")
         self.lignes = {
             "press": a1.plot([], [], color=C["pression"], lw=1.8, label="mesure")[0],
-            "volumetric_flow": a2.plot([], [], color=C["debit"], lw=1.8, label="mesuré")[0],
+            "mass_flow": a2.plot([], [], color=C["debit"], lw=1.8, label="mesuré")[0],
             "debit_cmd": a2.plot([], [], color=C["cmd"], lw=1.2, ls="--", label="commandé")[0],
             "eps": a3.plot([], [], color=C["eps"], lw=1.8, label="mesure")[0]}
         if self.mode != "debit":

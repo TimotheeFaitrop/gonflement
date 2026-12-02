@@ -61,7 +61,6 @@ def main(fichier_config):
     mat, ess = cfg["materiel"], cfg["essai"]
     simu = mat["simulation"]
     mode = ess["mode"]
-    fs = float(mat["pleine_echelle"])
 
     date = time.strftime("%Y_%m_%d")
     dossier = dossier_unique(dossier_base_essai(cfg, date) / "Mesure")
@@ -71,10 +70,12 @@ def main(fichier_config):
         json.dump(cfg, f, indent=2, ensure_ascii=False)
 
     # ---------------------------------------------------------------- débitmètre
-    labels_ali = ["t(s)", "press", "volumetric_flow", "mass_flow"]
+    # débit massique uniquement (registre 1208, NLPM, même unité que la consigne) ; le débit
+    # volumique (registre 1206) est en mL/min aux conditions réelles : il n'est plus lu
+    labels_ali = ["t(s)", "press", "mass_flow"]
     if simu:
         flow_ali = crappy.blocks.IOBlock(
-            "AlicatSimule", pleine_echelle=fs,
+            "AlicatSimule",
             pression_relative=mat["pression_relative"],
             cmd_labels=["cmd"], labels=labels_ali + ["exx_sim", "eyy_sim"],
             freq=20)
@@ -89,7 +90,7 @@ def main(fichier_config):
             startbit=1, databits=8, parity="N", stopbits=1, errorcheck="crc",
             baudrate=int(mat["baud_alicat"]), timeout=1,   # s par lecture (30 bloquait l'arrêt de crappy)
             press="relative" if mat["pression_relative"] else "absolue",
-            svp=["Pressure", "Volumetric_flow", "Mass_flow"],
+            svp=["Pressure", "Mass_flow"],
             cmd_labels=["cmd"], labels=labels_ali)
 
     # --------------------------------------------------------------- caméras
@@ -183,8 +184,7 @@ def main(fichier_config):
     # pression le champ « pression max » l'est aussi. Sans cela, une ancienne valeur oubliée
     # briderait le débit ou couperait l'essai.
     pas_de_limite = 1e12
-    commun = dict(pleine_echelle=fs,
-                  debit_max=pas_de_limite if mode == "debit" else float(ess["debit_max"]),
+    commun = dict(debit_max=pas_de_limite if mode == "debit" else float(ess["debit_max"]),
                   vitesse_cmd_max=float(ess["vitesse_cmd_max"]),
                   pression_max=pas_de_limite if mode == "pression" else float(ess["pression_max"]),
                   duree_max=float(ess["duree_max"]),
@@ -235,7 +235,7 @@ def main(fichier_config):
     if ess.get("graphers_crappy"):
         g = garder(crappy.blocks.Grapher(("t(s)", "press"), plotter="mpl", backend="TkAgg"))
         crappy.link(flow_ali, g)
-        g = garder(crappy.blocks.Grapher(("t(s)", "volumetric_flow"), plotter="mpl", backend="TkAgg"))
+        g = garder(crappy.blocks.Grapher(("t(s)", "mass_flow"), plotter="mpl", backend="TkAgg"))
         crappy.link(flow_ali, g)
         if ver is not None:
             g = garder(crappy.blocks.Grapher(("tr(s)", "exx_r"), ("tr(s)", "eyy_r"), plotter="mpl", backend="TkAgg"))

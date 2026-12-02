@@ -19,7 +19,7 @@ DEFAUTS = {
         "port_alicat": "/dev/ttyUSB1",
         "baud_alicat": 9600,
         "pression_relative": False,       # soustrait la pression lue à l'ouverture
-        "pleine_echelle": 1000.0,         # mL/min correspondant à cmd = 1
+        "unite_debit": "NLPM",            # débits en NLPM partout (consigne = registre 1009)
         "port_imprimante": "/dev/ttyACM0",
         "url_ftdi": "ftdi://ftdi:232:FTU7DIHC/1",
         "sn_droite": "14482450",
@@ -40,11 +40,11 @@ DEFAUTS = {
         "graphers_crappy": False,         # fenêtres Grapher de crappy en plus
         "pression_max": 1500.0,           # coupure sécurité (unité du débitmètre)
         "duree_max": 1800.0,              # s
-        "debit_max": 200.0,               # mL/min, saturation de la commande
-        "vitesse_cmd_max": 100.0,         # mL/min par s, limite de variation
+        "debit_max": 0.2,                # NLPM, saturation de la commande
+        "vitesse_cmd_max": 0.1,          # NLPM par s, limite de variation
         "arret_auto": True,               # arrête l'essai à la fin du profil
         "debit": {
-            "consigne": 13.2,             # mL/min
+            "consigne": 0.0132,           # NLPM
             "duree_rampe": 20.0,          # s, 0 -> consigne
             "attente": 2.0,               # s à débit nul avant la rampe
             "duree_palier": 0.0,          # s, 0 = jusqu'à l'arrêt
@@ -53,8 +53,8 @@ DEFAUTS = {
             "consigne": 1111.0,
             "vitesse": 1.4,               # unité de pression / s
             "duree_palier": 0.0,
-            "kp": 5.0,                    # mL/min par unité de pression
-            "ki": 0.5,                    # mL/min par (unité de pression . s)
+            "kp": 0.005,                  # NLPM par unité de pression
+            "ki": 0.0005,                 # NLPM par (unité de pression . s)
         },
         "deformation": {
             "source": "3D",               # "3D" (stéréo Pycaso) | "2D" (VideoExtenso)
@@ -63,9 +63,9 @@ DEFAUTS = {
             "eps_max": 15.0,              # %
             "vitesse": 0.02,              # %/s
             "duree_palier": 0.0,
-            "kp": 20.0,                   # mL/min par %
-            "ki": 2.0,                    # mL/min par (% . s)
-            "kff": 0.0,                   # mL/min par (%/s), anticipation
+            "kp": 0.02,                   # NLPM par %
+            "ki": 0.002,                  # NLPM par (% . s)
+            "kff": 0.0,                   # NLPM par (%/s), anticipation
             "timeout_mesure": 5.0,        # s sans mesure -> débit coupé
             "methode_3d": "StereoComplex",  # StereoComplex | Zernike | Lagrange (Pycaso)
             "pform": 10,                  # lu dans le nom du dossier SC_<n> / nZ_<n> / Lpform_<n>
@@ -108,10 +108,34 @@ def fusion(base, ajout):
     return out
 
 
+# Réglages exprimés en débit (anciennement en mL/min, maintenant en NLPM)
+CLES_DEBIT = (("essai", "debit", "consigne"), ("essai", "debit_max"), ("essai", "vitesse_cmd_max"),
+              ("essai", "pression", "kp"), ("essai", "pression", "ki"),
+              ("essai", "deformation", "kp"), ("essai", "deformation", "ki"),
+              ("essai", "deformation", "kff"))
+
+
+def migrer_ml_min(brut):
+    """Anciens réglages (sans materiel.unite_debit) : débits en mL/min et commande
+    envoyée = débit / pleine_echelle. On les convertit en NLPM (même commande envoyée)."""
+    mat = brut.setdefault("materiel", {})
+    if mat.get("unite_debit") == "NLPM":
+        return brut
+    fs = float(mat.pop("pleine_echelle", 1000.0) or 1000.0)
+    for chemin in CLES_DEBIT:
+        d = brut
+        for k in chemin[:-1]:
+            d = d.get(k) if isinstance(d, dict) else None
+        if isinstance(d, dict) and isinstance(d.get(chemin[-1]), (int, float)):
+            d[chemin[-1]] = d[chemin[-1]] / fs
+    mat["unite_debit"] = "NLPM"
+    return brut
+
+
 def charger(fichier=FICHIER_REGLAGES):
     try:
         with open(fichier, encoding="utf-8") as f:
-            return fusion(DEFAUTS, json.load(f))
+            return fusion(DEFAUTS, migrer_ml_min(json.load(f)))
     except (OSError, ValueError):
         return copy.deepcopy(DEFAUTS)
 

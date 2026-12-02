@@ -15,7 +15,7 @@ Trois modes de pilotage, tous commandent le débit de l'Alicat :
 
 | Mode | Consigne | Régulation | Pause |
 |---|---|---|---|
-| **Débit** | mL/min, rampe en s, attente, palier | boucle ouverte | débit coupé |
+| **Débit** | NLPM, rampe en s, attente, palier | boucle ouverte | débit coupé |
 | **Pression** | valeur + vitesse de montée (/s), palier | PI → débit | maintien en pression |
 | **Déformation** | % visé + vitesse (%/s), palier | PI (+ anticipation) → débit | maintien en déformation |
 
@@ -133,9 +133,11 @@ l'interface en main et dégrossir les gains.
 
 ## À vérifier au premier essai réel
 
-- **Pleine échelle** : la commande envoyée est `débit / pleine_échelle`, comme
-  dans `alicat_flow_crappy_V3.py` (13.2/1000). Vérifier que l'Alicat affiche bien
-  le débit demandé.
+- **Unités de débit** : tout est en NLPM. La consigne est écrite telle quelle dans
+  le registre 1009 de l'Alicat (0.0132 pour 13,2 NmL/min), le débit mesuré est le
+  débit massique lu dans le registre 1208 (`mass_flow` dans `data_ali.txt`), comme
+  la case NLPM de l'écran. Le débit volumique (registre 1206, mL/min réels) n'est
+  plus lu. Les anciens réglages en mL/min sont convertis au premier chargement.
 - **Gains PI** (pression, déformation) : réglés sur le ballon simulé seulement.
   Commencer avec une vitesse lente et un Ki faible.
 - **Unité de pression** : celle configurée sur le débitmètre (absolue par défaut).

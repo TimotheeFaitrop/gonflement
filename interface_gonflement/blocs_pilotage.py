@@ -7,10 +7,10 @@ Trois contrôleurs partagent la même mécanique (classe `_Pilotage`) :
   * la réception de commandes de l'interface en UDP (nouvelle consigne,
     pause, reprise, arrêt, urgence).
 
-Tous travaillent en mL/min et envoient au débitmètre `cmd = débit / pleine_échelle`
-(même convention que alicat_flow_crappy_V3 : 13.2/1000 pour 13.2 mL/min).
+Tous travaillent en NLPM : `cmd` est écrit tel quel dans le registre 1009 de l'Alicat
+(consigne, en NLPM) et le débit mesuré est `mass_flow`, lu dans le registre 1208 (NLPM).
 
-  PilotageDebit       : consigne de débit (mL/min)
+  PilotageDebit       : consigne de débit (NLPM)
   PilotagePression    : consigne de pression, régulateur PI sur le débit
   PilotageDeformation : consigne de déformation (%), PI + anticipation
 
@@ -132,7 +132,7 @@ class _RecepteurUDP:
 class _Pilotage(crappy.blocks.Block):
 
     def __init__(self, consigne, vitesse, duree_palier=0.0, attente=0.0,
-                 pleine_echelle=1000.0, debit_max=200.0, vitesse_cmd_max=100.0,
+                 debit_max=0.2, vitesse_cmd_max=0.1,
                  pression_max=1500.0, duree_max=1800.0, arret_auto=True,
                  port_commandes=None, label_pression="press", freq=50,
                  estimateur=None):
@@ -142,7 +142,6 @@ class _Pilotage(crappy.blocks.Block):
         self.vitesse = float(vitesse)            # unité de consigne / s ; <=0 : échelon
         self.duree_palier = float(duree_palier)  # 0 : palier infini
         self.attente = float(attente)
-        self.fs = float(pleine_echelle)
         self.debit_max = float(debit_max)
         self.vitesse_cmd_max = float(vitesse_cmd_max)
         self.pression_max = float(pression_max)
@@ -167,7 +166,7 @@ class _Pilotage(crappy.blocks.Block):
         self.t_fin = None
         self.en_pause = False
         self.securite = False
-        self.debit = 0.0             # mL/min envoyé
+        self.debit = 0.0             # NLPM envoyé
         self.a_decolle = False       # la cible a réellement bougé vers une consigne non nulle
         self.etat = ATTENTE
         self.mesure = None
@@ -285,7 +284,7 @@ class _Pilotage(crappy.blocks.Block):
             debit = 0.0
         self.debit = debit
         self.send({"t(s)": maintenant - self.t0,
-                   "cmd": debit / self.fs,
+                   "cmd": debit,
                    "debit_cmd": debit,
                    "cible": float("nan") if self.cible is None else self.cible,
                    "consigne": self.consigne,
@@ -352,7 +351,7 @@ class _Pilotage(crappy.blocks.Block):
 
 # --------------------------------------------------------------------------
 class PilotageDebit(_Pilotage):
-    """Consigne de débit (mL/min) en rampe puis palier.
+    """Consigne de débit (NLPM) en rampe puis palier.
 
     Pause = débit coupé (le ballon garde son volume, aux fuites près).
 
@@ -370,7 +369,7 @@ class PilotageDebit(_Pilotage):
             self.vitesse = v / self.duree_rampe
 
     def _calcul_debit(self, dt, nouveau, maintenant):
-        self.mesure = _num(self.dernier.get("volumetric_flow"))
+        self.mesure = _num(self.dernier.get("mass_flow"))
         if self.en_pause:
             return 0.0
         return self.cible

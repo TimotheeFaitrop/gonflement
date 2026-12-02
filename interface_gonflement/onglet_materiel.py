@@ -29,8 +29,8 @@ class OngletMateriel(ttk.Frame):
         f = a.cadre(g, "Débitmètre Alicat (Modbus RTU)")
         a.champ(f, 0, "Port série", "materiel.port_alicat", largeur=18)
         a.champ(f, 1, "Débit en bauds", "materiel.baud_alicat")
-        a.champ(f, 2, "Pleine échelle", "materiel.pleine_echelle", "mL/min",
-                aide="Débit pour une commande de 1 (alicat_flow_crappy_V3 : 13.2/1000)")
+        a.note(f, 2, "Débits en NLPM : consigne écrite telle quelle dans le registre 1009, "
+                     "débit mesuré lu dans le registre 1208 (débit massique).", largeur=600)
         a.case(f, 3, "Pression relative (soustrait la pression lue au démarrage)",
                "materiel.pression_relative")
 

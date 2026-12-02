@@ -17,7 +17,7 @@ except ImportError:
     from widgets import Bulle, CadreDefilant
 
 ETATS = {0: "attente", 1: "rampe", 2: "palier", 3: "fin du profil", 4: "pause", 5: "SÉCURITÉ"}
-UNITES = {"debit": ("mL/min", "mL/min/s"), "pression": ("(unité P)", "(unité P)/s"),
+UNITES = {"debit": ("NLPM", "NLPM/s"), "pression": ("(unité P)", "(unité P)/s"),
           "deformation": ("%", "%/s")}
 TITRES = {"debit": "Consigne de débit", "pression": "Consigne de pression",
           "deformation": "Consigne de déformation"}
@@ -205,7 +205,7 @@ class OngletEssai(ttk.Frame):
         self.cadres = {m: ttk.Frame(self.cadre_consigne) for m in TITRES}
 
         c = self.cadres["debit"]
-        a.champ(c, 0, "Débit de consigne", "essai.debit.consigne", "mL/min")
+        a.champ(c, 0, "Débit de consigne", "essai.debit.consigne", "NLPM")
         a.champ(c, 1, "Durée de la rampe", "essai.debit.duree_rampe", "s",
                 aide="Montée de 0 à la consigne (0 = échelon)")
         a.champ(c, 2, "Attente à débit nul", "essai.debit.attente", "s")
@@ -231,7 +231,7 @@ class OngletEssai(ttk.Frame):
         a.champ(c, 4, "Vitesse de déformation", "essai.deformation.vitesse", "%/s")
         a.champ(c, 5, "Durée du palier", "essai.deformation.duree_palier", "s (0 = illimité)")
         self._pi(c, 6, "deformation", "%")
-        a.champ(c, 10, "Anticipation Kff", "essai.deformation.kff", "mL/min par %/s",
+        a.champ(c, 10, "Anticipation Kff", "essai.deformation.kff", "NLPM par %/s",
                 aide="Débit ajouté proportionnel à la vitesse de rampe (0 = désactivé)")
         a.champ(c, 11, "Coupure sans mesure", "essai.deformation.timeout_mesure", "s",
                 aide="Débit coupé si plus aucune déformation n'arrive (taches perdues)")
@@ -254,11 +254,11 @@ class OngletEssai(ttk.Frame):
         f = a.cadre(g, "Sécurité")
         a.champ(f, 0, "Pression maximale", "essai.pression_max", "(unité P)",
                 aide="Au-delà, le débit est coupé définitivement")
-        a.champ(f, 1, "Débit maximal", "essai.debit_max", "mL/min")
+        a.champ(f, 1, "Débit maximal", "essai.debit_max", "NLPM")
         # widgets de chaque ligne, pour pouvoir les masquer selon le mode (voir maj_securite)
         self.lignes_secu = {cle: f.grid_slaves(row=i)
                             for i, cle in enumerate(("pression_max", "debit_max"))}
-        a.champ(f, 2, "Variation max du débit", "essai.vitesse_cmd_max", "mL/min/s")
+        a.champ(f, 2, "Variation max du débit", "essai.vitesse_cmd_max", "NLPM/s")
         a.champ(f, 3, "Durée maximale", "essai.duree_max", "s")
         a.case(f, 4, "Arrêter l'essai à la fin du profil", "essai.arret_auto")
 
@@ -288,15 +288,15 @@ class OngletEssai(ttk.Frame):
     def _pi(self, c, ligne, mode, unite):
         ttk.Separator(c).grid(row=ligne, column=0, columnspan=3, sticky="ew", pady=4)
         self.app.note(c, ligne + 1, "Régulateur PI → débit")
-        self.app.champ(c, ligne + 2, "Kp", f"essai.{mode}.kp", f"mL/min par {unite}")
-        self.app.champ(c, ligne + 3, "Ki", f"essai.{mode}.ki", f"mL/min par {unite}·s")
+        self.app.champ(c, ligne + 2, "Kp", f"essai.{mode}.kp", f"NLPM par {unite}")
+        self.app.champ(c, ligne + 3, "Ki", f"essai.{mode}.ki", f"NLPM par {unite}·s")
 
     # ================================================================ en direct
     def panneau_direct(self, droite):
         val = ttk.Frame(droite)
         val.pack(fill="x", pady=(8, 4))
         self.tuiles = {}
-        for i, (cle, titre) in enumerate((("press", "Pression"), ("debit", "Débit (mL/min)"),
+        for i, (cle, titre) in enumerate((("press", "Pression"), ("debit", "Débit (NLPM)"),
                                           ("eps", "Déformation (%)"), ("etat", "État"),
                                           ("t", "Temps (s)"))):
             carte = ttk.Frame(val, style="Carte.TFrame", padding=(10, 6))
@@ -342,8 +342,8 @@ class OngletEssai(ttk.Frame):
         def f(x, fmt):
             return "—" if x is None or (isinstance(x, float) and math.isnan(x)) else fmt.format(x)
         self.tuiles["press"].configure(text=f(p.get("press"), "{:.1f}"))
-        self.tuiles["debit"].configure(text=f(p.get("volumetric_flow"), "{:.2f}") + (
-            f"  (cmd {p['debit_cmd']:.1f})" if "debit_cmd" in p else ""))
+        self.tuiles["debit"].configure(text=f(p.get("mass_flow"), "{:.4f}") + (
+            f"  (cmd {p['debit_cmd']:.4f})" if "debit_cmd" in p else ""))
         self.tuiles["eps"].configure(text=f(p.get("eps"), "{:.2f}") + (
             f"  (uz {p['uz_3d']:.2f} mm)" if "uz_3d" in p else ""))
         etat = p.get("etat")
@@ -559,7 +559,7 @@ def verifier(cfg):
 def resume(cfg):
     ess = cfg["essai"]
     d, p, q = ess["deformation"], ess["pression"], ess["debit"]
-    txt = {"debit": f"Débit {q['consigne']} mL/min (rampe {q['duree_rampe']} s)",
+    txt = {"debit": f"Débit {q['consigne']} NLPM (rampe {q['duree_rampe']} s)",
            "pression": f"Pression {p['consigne']} à {p['vitesse']} /s",
            "deformation": f"Déformation {d['eps_max']} % à {d['vitesse']} %/s "
                           f"(mesure {d['source']})"}[ess["mode"]]
@@ -567,7 +567,7 @@ def resume(cfg):
     if limite_utile("pression_max", ess["mode"]):
         secu.append(f"P max {ess['pression_max']}")
     if limite_utile("debit_max", ess["mode"]):
-        secu.append(f"débit max {ess['debit_max']} mL/min")
+        secu.append(f"débit max {ess['debit_max']} NLPM")
     secu.append(f"durée max {ess['duree_max']} s")
     txt = f"Échantillon : {ess['echantillon']}\n{txt}\n\nSécurité : {', '.join(secu)}\n\n"
     if cfg["materiel"]["simulation"]:

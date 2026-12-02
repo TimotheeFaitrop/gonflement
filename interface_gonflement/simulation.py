@@ -24,9 +24,8 @@ class AlicatSimule(crappy.inout.InOut):
     volume = intégrale du débit (moins une petite fuite), pression et
     déformation fonctions croissantes du volume, avec un peu de bruit."""
 
-    def __init__(self, pleine_echelle=1000.0, pression_relative=False, **_):
+    def __init__(self, pression_relative=False, **_):
         super().__init__()
-        self.fs = pleine_echelle
         self.p_atm = 0.0 if pression_relative else 1013.0
 
     def open(self):
@@ -38,7 +37,7 @@ class AlicatSimule(crappy.inout.InOut):
     def _etat(self):
         now = time.time()
         dt, self.t = now - self.t, now
-        self.q += (self.cmd * self.fs - self.q) * min(1.0, dt / 0.5)
+        self.q += (self.cmd * 1000 - self.q) * min(1.0, dt / 0.5)   # cmd en NLPM, q en mL/min interne
         p_rel = 300 * (1 - math.exp(-self.volume / 20)) + 2.0 * self.volume
         fuite = 0.01 * p_rel                       # mL/min
         self.volume = max(0.0, self.volume + (self.q - fuite) * dt / 60)
@@ -48,8 +47,9 @@ class AlicatSimule(crappy.inout.InOut):
         p_rel = self._etat()
         eps = 100 * (math.sqrt(1 + self.volume / 40) - 1)
         b = random.gauss
-        return [time.time(), self.p_atm + p_rel + b(0, 0.5), self.q + b(0, 0.05),
-                self.q * 1.2e-3, eps * 1.05 + b(0, 0.03), eps * 0.95 + b(0, 0.03)]
+        q = (self.q + b(0, 0.05)) / 1000        # NLPM, comme le registre 1208
+        return [time.time(), self.p_atm + p_rel + b(0, 0.5), q,
+                eps * 1.05 + b(0, 0.03), eps * 0.95 + b(0, 0.03)]
 
     def set_cmd(self, cmd):
         if cmd is not None:
