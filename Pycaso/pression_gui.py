@@ -260,7 +260,8 @@ class PressionGUI:
 
     def _choisir_point(self):
         erreurs = []
-        if not (self._courant().dossier_source / "X3d.txt").is_file():
+        p = self._courant()
+        if not (p.dossier_source / "X3d.txt").is_file():
             erreurs.append("Aucune reconstruction choisie")
         if erreurs:
             messagebox.showerror("Choix du point", "\n".join(erreurs), parent=self.root)

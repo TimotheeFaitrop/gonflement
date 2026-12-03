@@ -204,6 +204,33 @@ class PressionUz:
         res[ok] = np.minimum(np.abs(t_p[i - 1] - t[ok]), np.abs(t_p[i] - t[ok]))
         return res
 
+    def pression_lignes(self, nb_lignes):
+        """Temps et pression de chaque ligne de la reconstruction (une ligne = une image de X3d).
+
+        Renvoie un dict : numeros (numéro d'image : 0 = état plat si source corrigée, sinon 1 = 1re photo),
+        temps, pression (NaN hors de la plage du capteur), ecart (s, à la mesure la plus proche),
+        t_p (temps du capteur), nb_photos, hors (images hors de la plage du capteur).
+        """
+        corrigee = self.est_corrigee
+        decalage = 0 if corrigee else 1                   # numéro d'image = ligne (+1 sans état plat)
+        images = self.images_essai()
+        nb_photos = nb_lignes - (1 if corrigee else 0)
+        if len(images) < nb_photos:
+            raise ValueError(f"{len(images)} image(s) dans {Path(self.dossier_essai) / self.DOSSIER_IMAGES}, "
+                             f"mais {nb_photos} dans la reconstruction")
+        temps_photos = np.array([temps_image(f) for f in images[:nb_photos]])
+        if np.isnan(temps_photos).all():
+            raise ValueError("Aucun temps lu dans les noms des images (format attendu : 000012_4.567.tiff)")
+        temps = np.concatenate(([np.nan], temps_photos)) if corrigee else temps_photos
+        t_p, p_p = self.lire_pression()
+        pression = self.pression_aux_temps(temps + self.decalage_temps, t_p, p_p)
+        hors = np.isfinite(temps) & ~np.isfinite(pression)
+        ecart = self.ecart_mesure(temps + self.decalage_temps, t_p)
+        if corrigee:
+            pression[0] = 0.0 if self.pression_relative else np.nan      # état plat : avant la mise en pression
+        return {"numeros": np.arange(nb_lignes) + decalage, "temps": temps, "pression": pression,
+                "ecart": ecart, "t_p": t_p, "nb_photos": nb_photos, "temps_photos": temps_photos, "hors": hors}
+
     # ----- point de mesure -----
 
     EXTENSIONS_IMAGES = (".tif", ".tiff", ".svg", ".jpg", ".jpeg", ".bmp")
@@ -309,30 +336,15 @@ class PressionUz:
         X, Y, Z = d.charger()
         nb_lignes = len(Z)
         corrigee = self.est_corrigee
-        decalage = 0 if corrigee else 1                   # numéro d'image = ligne (+1 sans état plat)
         ref = self.ligne(self.reference_deplacement, nb_lignes, corrigee)
         Uz = Z - Z[ref]
         with np.errstate(all="ignore"):
             uz_max = np.array([np.nanpercentile(u, self.centile) if np.isfinite(u).any() else np.nan for u in Uz])
 
         # temps des images : la ligne k de la reconstruction est la (k + 1 − décalage)-ième photo de l'essai
-        images = self.images_essai()
-        nb_photos = nb_lignes - (1 if corrigee else 0)
-        if len(images) < nb_photos:
-            raise ValueError(f"{len(images)} image(s) dans {Path(self.dossier_essai) / self.DOSSIER_IMAGES}, "
-                             f"mais {nb_photos} dans la reconstruction")
-        temps_photos = np.array([temps_image(f) for f in images[:nb_photos]])
-        if np.isnan(temps_photos).all():
-            raise ValueError("Aucun temps lu dans les noms des images (format attendu : 000012_4.567.tiff)")
-        temps = np.concatenate(([np.nan], temps_photos)) if corrigee else temps_photos
-        numeros = np.arange(nb_lignes) + decalage
-
-        t_p, p_p = self.lire_pression()
-        pression = self.pression_aux_temps(temps + self.decalage_temps, t_p, p_p)
-        hors = np.isfinite(temps) & ~np.isfinite(pression)
-        ecart = self.ecart_mesure(temps + self.decalage_temps, t_p)
-        if corrigee:
-            pression[0] = 0.0 if self.pression_relative else np.nan      # état plat : avant la mise en pression
+        lp = self.pression_lignes(nb_lignes)
+        numeros, temps, pression, ecart, hors = lp["numeros"], lp["temps"], lp["pression"], lp["ecart"], lp["hors"]
+        t_p, nb_photos, temps_photos = lp["t_p"], lp["nb_photos"], lp["temps_photos"]
         print(f"{nb_photos} photos de l'essai, temps {np.nanmin(temps_photos):.3g} à {np.nanmax(temps_photos):.3g} s ; "
               f"capteur : {len(t_p)} mesures, {t_p.min():.3g} à {t_p.max():.3g} s"
               + (f" ; ⚠ {hors.sum()} image(s) hors de la plage du capteur (pression NaN)" if hors.any() else ""))
