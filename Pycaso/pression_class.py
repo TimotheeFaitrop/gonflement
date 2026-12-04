@@ -13,8 +13,11 @@ Remplace getuzpress.py. Pour chaque image de la reconstruction :
     Exx, Eyy, Ezz. Le point est une tache (point_centre, choisie sur la photo avec point_gui), par défaut
     celle qui est la plus proche du centre de la zone initiale.
 
-Trois figures sont toujours tracées : Uz max = f(pression), pression et Uz max = f(temps),
-pression = f(E au centre du dôme).
+  - déplacement (Ux, Uy, Uz) de cette même tache, par rapport à l'image de référence (comme Uz max).
+
+Cinq figures sont toujours tracées (dont λzz = f(λxx), f(λyy) avec y = 1/x²) : Uz max = f(pression), pression et Uz max = f(temps),
+pression = f(E au centre du dôme) (sans l'état plat (0, 0) d'une source corrigée), et « tout en
+fonction du temps » : pression, débits volumique et massique du capteur (un axe chacun), E et U au point.
 
 Les taches sont chargées comme pour la déformation (classe Deformation) : exclusions manuelles,
 filtre des aberrants et sens de z (dôme vers le haut) y sont appliqués.
@@ -79,14 +82,19 @@ class PressionUz:
                                                     # absolu ou relatif au dossier d'exécution
                  colonne_temps=0,
                  colonne_pression=1,
+                 colonne_debit_volumique=2, # None (ou colonne absente du fichier) = pas tracé
+                 colonne_debit_massique=3,
                  separateur=",",
                  lignes_entete=1,
                  pression_relative=True,    # pression − première mesure du capteur
                  unite_pression="mbar",
                  decalage_temps=0.0,        # (s) temps capteur = temps image + décalage (horloges non synchrones)
                  interpolation="lineaire",  # "lineaire" (entre les 2 mesures qui encadrent) ou "proche"
+                 t_debut=None,              # (s, temps capteur) plage gardée : images et mesures hors de
+                 t_fin=None,                # [t_debut, t_fin] retirées de tout ; None = pas de limite
                  # --- Uz max ---
-                 reference_deplacement=0,   # Uz = z − z(image de référence) ; 0 = état plat si source corrigée
+                 reference_deplacement=None,  # Uz = z − z(image de référence) ; None = 1re photo de la plage
+                                              # de temps ; 0 = état plat si source corrigée
                  centile=100.0,             # 100 = maximum ; 99 ou 99.5 : moins sensible à une tache isolée
                  inverser_z=None,           # None = auto (dôme vers le haut) ; voir Deformation
                  exclusions_manuelles=True, # retirer les taches exclues à la main (retouche_gui)
@@ -107,6 +115,8 @@ class PressionUz:
         self.fichier_pression = fichier_pression
         self.colonne_temps = int(colonne_temps)
         self.colonne_pression = int(colonne_pression)
+        self.colonne_debit_volumique = None if colonne_debit_volumique is None else int(colonne_debit_volumique)
+        self.colonne_debit_massique = None if colonne_debit_massique is None else int(colonne_debit_massique)
         self.separateur = separateur
         self.lignes_entete = int(lignes_entete)
         self.pression_relative = pression_relative
@@ -115,7 +125,11 @@ class PressionUz:
         if interpolation not in ("lineaire", "proche"):
             raise ValueError(f"interpolation : 'lineaire' ou 'proche' (pas {interpolation})")
         self.interpolation = interpolation
-        self.reference_deplacement = int(reference_deplacement)
+        self.t_debut = None if t_debut is None else float(t_debut)
+        self.t_fin = None if t_fin is None else float(t_fin)
+        if self.t_debut is not None and self.t_fin is not None and self.t_debut >= self.t_fin:
+            raise ValueError(f"Plage de temps : début ({self.t_debut:g} s) ≥ fin ({self.t_fin:g} s)")
+        self.reference_deplacement = None if reference_deplacement is None else int(reference_deplacement)
         self.centile = float(centile)
         self.inverser_z = inverser_z
         self.exclusions_manuelles = exclusions_manuelles
@@ -130,7 +144,7 @@ class PressionUz:
         self.enregistrer_figures = enregistrer_figures
         self.afficher_figures = afficher_figures
 
-    RESULTATS = ("resultats", "deformation")
+    RESULTATS = ("resultats", "deformation", "capteur")
 
     def parametres(self):
         """Paramètres sous forme de dictionnaire (pour affichage)."""
@@ -172,6 +186,37 @@ class PressionUz:
         ordre = np.argsort(t)
         return t[ordre], p[ordre]
 
+    def lire_capteur(self):
+        """Toutes les mesures du capteur, triées par temps (même lecture que lire_pression).
+
+        Renvoie un dict : "t", "pression" (relative si demandé), et, si leur colonne existe,
+        "debit_volumique", "debit_massique" ; "noms" : nom de chaque grandeur lu dans l'en-tête.
+        """
+        donnees = np.loadtxt(self.chemin_pression, delimiter=self.separateur or None, skiprows=self.lignes_entete,
+                             ndmin=2)
+        entete = []
+        if self.lignes_entete >= 1:
+            with open(self.chemin_pression, encoding="utf-8", errors="replace") as fh:
+                for _ in range(self.lignes_entete):
+                    ligne = fh.readline()
+                entete = [c.strip() for c in ligne.strip().split(self.separateur or None)]
+        t = donnees[:, self.colonne_temps]
+        p = donnees[:, self.colonne_pression]
+        if self.pression_relative:
+            p = p - p[0]
+        ordre = np.argsort(t)
+        res = {"t": t[ordre], "pression": p[ordre], "noms": {}}
+        for cle, col in (("pression", self.colonne_pression),
+                         ("debit_volumique", self.colonne_debit_volumique),
+                         ("debit_massique", self.colonne_debit_massique)):
+            if col is None or not 0 <= col < donnees.shape[1]:
+                continue
+            if cle != "pression":
+                res[cle] = donnees[ordre, col]
+            if col < len(entete) and entete[col]:
+                res["noms"][cle] = entete[col]
+        return res
+
     @staticmethod
     def ligne(numero, nb_lignes, corrigee):
         """Numéro d'image (0 = état plat, 1..n = photos, -1 = dernière) -> ligne de X3d.
@@ -194,6 +239,25 @@ class PressionUz:
         plus_proche = np.where(np.abs(t_p[i - 1] - t[ok]) <= np.abs(t_p[i] - t[ok]), i - 1, i)
         res[ok] = p_p[plus_proche]
         return res
+
+    def dans_plage(self, t_capteur):
+        """Masque des temps (temps capteur) dans [t_debut, t_fin] ; NaN -> False."""
+        t = np.asarray(t_capteur, dtype=float)
+        ok = np.isfinite(t)
+        if self.t_debut is not None:
+            ok &= t >= self.t_debut
+        if self.t_fin is not None:
+            ok &= t <= self.t_fin
+        return ok
+
+    @property
+    def plage_limitee(self):
+        return self.t_debut is not None or self.t_fin is not None
+
+    def texte_plage(self):
+        a = "début" if self.t_debut is None else f"{self.t_debut:g} s"
+        b = "fin" if self.t_fin is None else f"{self.t_fin:g} s"
+        return f"{a} → {b}"
 
     @staticmethod
     def ecart_mesure(t, t_p):
@@ -291,13 +355,14 @@ class PressionUz:
         dist[~ok] = np.inf
         return int(np.argmin(dist))
 
-    def deformation_centre(self, d):
+    def deformation_centre(self, d, lignes=None):
         """Exx, Eyy, Ezz (Green-Lagrange, / image 0) de chaque image au point de mesure.
 
         Le point est la tache point_centre (colonne de X3d), ou la plus proche du centre de la zone initiale
         si point_centre est None. E est lu au nœud de la grille le plus proche de sa position initiale.
         d : Deformation dont les taches sont déjà chargées (charger). Seul ce point est conservé pour chaque
-        image, pour ne pas garder tous les champs en mémoire.
+        image, pour ne pas garder tous les champs en mémoire. lignes : lignes de X3d calculées (None = toutes,
+        les autres restent NaN).
         Renvoie ((x, y) du nœud, tableau (images, 3)) ; l'indice de la tache est dans self.indice_point.
         """
         j = self.indice_centre(d) if self.point_centre is None else self.point_centre
@@ -315,8 +380,9 @@ class PressionUz:
         centre = (float(g["X"][ic, jc]), float(g["Y"][ic, jc]))
         nb = len(d.X)
         E = np.full((nb, 3), np.nan)
-        for k in range(nb):
-            print(f"Déformation au point {j} : image {k + 1} / {nb}", end="\r")
+        lignes = range(nb) if lignes is None else list(lignes)
+        for i, k in enumerate(lignes):
+            print(f"Déformation au point {j} : image {i + 1} / {len(lignes)}", end="\r")
             E[k] = np.diag(d.calculer(k)["E"][ic, jc])
         print()
         return centre, E
@@ -336,15 +402,30 @@ class PressionUz:
         X, Y, Z = d.charger()
         nb_lignes = len(Z)
         corrigee = self.est_corrigee
-        ref = self.ligne(self.reference_deplacement, nb_lignes, corrigee)
-        Uz = Z - Z[ref]
-        with np.errstate(all="ignore"):
-            uz_max = np.array([np.nanpercentile(u, self.centile) if np.isfinite(u).any() else np.nan for u in Uz])
 
         # temps des images : la ligne k de la reconstruction est la (k + 1 − décalage)-ième photo de l'essai
         lp = self.pression_lignes(nb_lignes)
         numeros, temps, pression, ecart, hors = lp["numeros"], lp["temps"], lp["pression"], lp["ecart"], lp["hors"]
         t_p, nb_photos, temps_photos = lp["t_p"], lp["nb_photos"], lp["temps_photos"]
+
+        # plage de temps choisie : images gardées (l'état plat, référence de E, est toujours gardé)
+        garde = self.dans_plage(temps + self.decalage_temps)
+        if corrigee:
+            garde[0] = True
+        if not garde[1 if corrigee else 0:].any():
+            raise ValueError(f"Aucune photo dans la plage de temps {self.texte_plage()} (temps capteur)")
+        if self.plage_limitee:
+            print(f"Plage de temps {self.texte_plage()} (temps capteur) : {int(garde.sum()) - int(corrigee)} "
+                  f"photo(s) gardée(s) sur {nb_photos}")
+
+        # référence des déplacements : 1re photo de la plage (None) ou l'image demandée
+        if self.reference_deplacement is None:
+            ref = int(np.flatnonzero(garde & np.isfinite(temps))[0])
+        else:
+            ref = self.ligne(self.reference_deplacement, nb_lignes, corrigee)
+        Uz = Z - Z[ref]
+        with np.errstate(all="ignore"):
+            uz_max = np.array([np.nanpercentile(u, self.centile) if np.isfinite(u).any() else np.nan for u in Uz])
         print(f"{nb_photos} photos de l'essai, temps {np.nanmin(temps_photos):.3g} à {np.nanmax(temps_photos):.3g} s ; "
               f"capteur : {len(t_p)} mesures, {t_p.min():.3g} à {t_p.max():.3g} s"
               + (f" ; ⚠ {hors.sum()} image(s) hors de la plage du capteur (pression NaN)" if hors.any() else ""))
@@ -355,22 +436,36 @@ class PressionUz:
               f"Uz max {'= maximum' if self.centile >= 100 else f'= centile {self.centile:g}'} : "
               f"de {np.nanmin(uz_max):.3g} à {np.nanmax(uz_max):.3g} mm")
 
-        self.centre, E = self.deformation_centre(d)
+        self.centre, E = self.deformation_centre(d, np.flatnonzero(garde))
         print(f"E à la tache {self.indice_point}{' (automatique)' if self.point_centre is None else ''}, "
               f"nœud de grille x = {self.centre[0]:.4g} mm, y = {self.centre[1]:.4g} mm ; "
               f"Exx de {np.nanmin(E[:, 0]):.3g} à {np.nanmax(E[:, 0]):.3g}")
 
-        self.resultats = {"image": numeros, "temps": temps, "pression": pression, "uz_max": uz_max,
-                          "ecart_mesure": ecart, "Exx": E[:, 0], "Eyy": E[:, 1], "Ezz": E[:, 2]}
+        j = self.indice_point                             # déplacement de la tache de mesure / image de référence
+        U = np.column_stack((X[:, j] - X[ref, j], Y[:, j] - Y[ref, j], Z[:, j] - Z[ref, j]))
+        print(f"U à la tache {j} / image {numeros[ref]} : Uz de {np.nanmin(U[:, 2]):.3g} à {np.nanmax(U[:, 2]):.3g} mm")
+        self.ref_deplacement = int(numeros[ref])
+        c = self.lire_capteur()
+        dedans = self.dans_plage(c["t"])
+        self.capteur = {k: (v[dedans] if isinstance(v, np.ndarray) else v) for k, v in c.items()}
+
+        tout = {"image": numeros, "temps": temps, "pression": pression, "uz_max": uz_max,
+                "ecart_mesure": ecart, "Exx": E[:, 0], "Eyy": E[:, 1], "Ezz": E[:, 2],
+                "Ux": U[:, 0], "Uy": U[:, 1], "Uz": U[:, 2]}
+        self.resultats = {k: v[garde] for k, v in tout.items()}      # seulement les images de la plage
+        numeros, temps, pression, uz_max = (self.resultats[k] for k in ("image", "temps", "pression", "uz_max"))
+        E, U = E[garde], U[garde]
         if self.enregistrer_resultats or self.enregistrer_figures:
             self.dossier_sortie.mkdir(parents=True, exist_ok=True)
         if self.enregistrer_resultats:
             np.savetxt(self.dossier_sortie / "pression_uz.txt",
-                       np.column_stack((numeros, temps, pression, uz_max, E)),
-                       fmt=["%d", "%.6g", "%.6g", "%.6g", "%.6g", "%.6g", "%.6g"],
+                       np.column_stack((numeros, temps, pression, uz_max, E, U)),
+                       fmt=["%d"] + ["%.6g"] * 9,
                        header=f"image temps_s pression_{self.unite_pression} uz_max_mm "
-                              f"Exx Eyy Ezz (tache {self.indice_point} : x={self.centre[0]:.4g} "
-                              f"y={self.centre[1]:.4g} mm)")
+                              f"Exx Eyy Ezz Ux_mm Uy_mm Uz_mm (tache {self.indice_point} : x={self.centre[0]:.4g} "
+                              f"y={self.centre[1]:.4g} mm ; U / image {self.ref_deplacement}"
+                              + (f" ; plage {self.texte_plage()} (temps capteur)" if self.plage_limitee else "")
+                              + ")")
             print(f"Tableau enregistré : {self.dossier_sortie / 'pression_uz.txt'}")
         if self.enregistrer_figures or self.afficher_figures:
             self.tracer()
@@ -395,20 +490,32 @@ class PressionUz:
         ax.set_title(f"{Path(self.dossier_essai).name} - {self.source}")
         ax.grid(alpha=0.3); ax.legend(fontsize=10)
         self._finir_figure(fig, "Pression_Uz.svg")
-
+ 
         ok_t = np.isfinite(r["temps"])
-        fig, ax1 = plt.subplots(figsize=(9, 6), layout="constrained")
+        fig, ax1 = plt.subplots(figsize=(10, 6), layout="constrained")
         l1 = ax1.plot(r["temps"][ok_t], r["pression"][ok_t], "o-", ms=3, c="tab:blue",
                       label=f"Pression ({self.unite_pression})")
         ax1.set_xlabel("temps (s)"); ax1.set_ylabel(f"Pression ({self.unite_pression})")
         ax2 = ax1.twinx()
         l2 = ax2.plot(r["temps"][ok_t], r["uz_max"][ok_t], "s-", ms=3, c="tab:orange", label=f"{quoi} (mm)")
         ax2.set_ylabel(f"{quoi} (mm)")
-        ax1.legend(l1 + l2, [l.get_label() for l in l1 + l2], loc="best")
-        ax1.set_title(f"{Path(self.dossier_essai).name} - {self.source} : pression et {quoi} au cours du temps")
+        ax1.yaxis.label.set_color("tab:blue")
+        ax2.yaxis.label.set_color("tab:orange")
+        # déformation au point de mesure : 3e axe, à droite de celui de Uz
+        ax3 = ax1.twinx()
+        ax3.spines["right"].set_position(("axes", 1.12))
+        l3 = []
+        ok_e = ok_t & np.isfinite(r["Ezz"])
+        if ok_e.any():
+                l3 += ax3.plot(r["temps"][ok_e], r["Ezz"][ok_e], "D--", ms=3, lw=1, c="tab:brown", label="Ezz")
+        ax3.set_ylabel(f"Déformation E (Green-Lagrange)")
+        lignes = l1 + l2 + l3
+        ax1.legend(lignes, [l.get_label() for l in lignes], loc="best")
+        ax1.set_title(f"{Path(self.dossier_essai).name} - {self.source} : pression, {quoi} et déformation "
+                      f"au cours du temps")
         ax1.grid(alpha=0.3)
         self._finir_figure(fig, "Pression_Uz_temps.svg")
-
+ 
         # pression = f(E) au point central du dôme
         fig, ax = plt.subplots(figsize=(9, 6), layout="constrained")
         for nom, couleur in (("Exx", "tab:blue"), ("Eyy", "tab:orange"), ("Ezz", "tab:green")):
@@ -420,3 +527,95 @@ class PressionUz:
                      f"(x = {self.centre[0]:.3g} mm, y = {self.centre[1]:.3g} mm)")
         ax.grid(alpha=0.3); ax.legend(fontsize=10)
         self._finir_figure(fig, "Pression_E_centre.svg")
+
+    def tracer_lambda(self):
+        """λzz = f(λxx) et λzz = f(λyy) au point de mesure, avec la courbe y = 1/x².
+
+        λii = sqrt(1 + 2 Eii) = sqrt(Cii) : élongation de la fibre matérielle de direction i.
+        Par construction (incompressibilité), λzz = 1 / J = 1 / (λ1 λ2) ; en équibiaxial (λxx = λyy,
+        sans cisaillement xy) les points sont donc sur y = 1/x².
+        """
+        r = self.resultats
+        with np.errstate(invalid="ignore"):
+            lam = {nom: np.sqrt(1 + 2 * r[f"E{nom}"]) for nom in ("xx", "yy", "zz")}
+        fig, ax = plt.subplots(figsize=(9, 6), layout="constrained")
+        xs = []
+        for nom, couleur in (("xx", "tab:blue"), ("yy", "tab:orange")):
+            ok = np.isfinite(lam[nom]) & np.isfinite(lam["zz"])
+            ax.plot(lam[nom][ok], lam["zz"][ok], "o-", ms=3, c=couleur, label=f"λzz = f(λ{nom})")
+            xs.append(lam[nom][ok])
+        xs = np.concatenate(xs) if xs else np.array([])
+        if xs.size:
+            a, b = xs.min(), xs.max()
+            marge = 0.05 * (b - a) if b > a else 0.05
+            x = np.linspace(max(a - marge, 1e-3), b + marge, 300)
+            ax.plot(x, 1 / x ** 2, "--", c="0.4", lw=1.2, label="y = 1/x²  (équibiaxial incompressible)")
+        ax.set_xlabel("λxx, λyy")
+        ax.set_ylabel("λzz")
+        ax.set_title(f"{Path(self.dossier_essai).name} - {self.source} : λzz = f(λxx), f(λyy), "
+                     f"tache {self.indice_point}")
+        ax.grid(alpha=0.3); ax.legend(fontsize=10)
+        self._finir_figure(fig, "Lambda_zz.svg")
+
+    def tracer_tout(self):
+        """« Plot all » : tout en fonction du temps (temps des images).
+
+        Haut : pression, débit volumique et débit massique du capteur (toutes les mesures), chacun sur son
+        axe ; pression aux images en points. Milieu : Exx, Eyy, Ezz au point de mesure. Bas : Ux, Uy, Uz
+        de la même tache. Le temps du capteur est ramené au temps des images (t − décalage).
+        """
+        r = self.resultats
+        c = getattr(self, "capteur", None) or self.lire_capteur()
+        noms = c.get("noms", {})
+        t_c = c["t"] - self.decalage_temps
+        ok_t = np.isfinite(r["temps"])
+        t = r["temps"][ok_t]
+        titre = f"{Path(self.dossier_essai).name} - {self.source}"
+        point = (f"tache {self.indice_point} (x = {self.centre[0]:.3g} mm, y = {self.centre[1]:.3g} mm)"
+                 if getattr(self, "centre", None) else f"tache {self.indice_point}")
+
+        fig, (ax_p, ax_e, ax_u) = plt.subplots(3, 1, figsize=(12, 11), sharex=True, layout="constrained",
+                                               gridspec_kw={"height_ratios": (1.3, 1, 1)})
+        # --- capteur : un axe par grandeur ---
+        courbes = []
+        lp = ax_p.plot(t_c, c["pression"], "-", lw=1.2, c="tab:blue",
+                       label=f"{noms.get('pression', 'Pression')} ({self.unite_pression})")
+        ax_p.plot(t, r["pression"][ok_t], "o", ms=3, c="tab:blue")      # pression interpolée aux images
+        ax_p.set_ylabel(lp[0].get_label(), color="tab:blue")
+        ax_p.tick_params(axis="y", colors="tab:blue")
+        courbes += lp
+        decal = 0
+        for cle, defaut, couleur in (("debit_volumique", "Débit volumique", "tab:red"),
+                                     ("debit_massique", "Débit massique", "tab:green")):
+            if cle not in c:
+                continue
+            ax = ax_p.twinx()
+            if decal:
+                ax.spines["right"].set_position(("axes", 1 + 0.09 * decal))
+            decal += 1
+            l = ax.plot(t_c, c[cle], "-", lw=1.2, c=couleur, label=noms.get(cle, defaut))
+            ax.set_ylabel(l[0].get_label(), color=couleur)
+            ax.tick_params(axis="y", colors=couleur)
+            ax.spines["right"].set_color(couleur)
+            courbes += l
+        ax_p.legend(courbes, [l.get_label() for l in courbes], loc="upper left", fontsize=9)
+        ax_p.grid(alpha=0.3)
+        ax_p.set_title(f"{titre} : capteur, déformation et déplacement au cours du temps")
+
+        # --- E de Green-Lagrange au point de mesure ---
+        for nom, couleur in (("Exx", "tab:blue"), ("Eyy", "tab:orange"), ("Ezz", "tab:green")):
+            ax_e.plot(t, r[nom][ok_t], "o-", ms=3, c=couleur, label=nom)
+        ax_e.set_ylabel("E (Green-Lagrange)")
+        ax_e.set_title(f"Déformation au point de mesure : {point}", fontsize=10)
+        ax_e.grid(alpha=0.3); ax_e.legend(fontsize=9, loc="upper left")
+
+        # --- déplacement de la même tache ---
+        ref = getattr(self, "ref_deplacement", self.reference_deplacement)
+        for nom, couleur in (("Ux", "tab:blue"), ("Uy", "tab:orange"), ("Uz", "tab:green")):
+            if nom in r:
+                ax_u.plot(t, r[nom][ok_t], "o-", ms=3, c=couleur, label=nom)
+        ax_u.set_ylabel("U (mm)")
+        ax_u.set_xlabel("temps (s)")
+        ax_u.set_title(f"Déplacement du point de mesure (/ image {ref})", fontsize=10)
+        ax_u.grid(alpha=0.3); ax_u.legend(fontsize=9, loc="upper left")
+        self._finir_figure(fig, "Tout_temps.svg")

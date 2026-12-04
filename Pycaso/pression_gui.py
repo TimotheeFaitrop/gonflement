@@ -15,6 +15,7 @@ from tkinter import ttk, messagebox, filedialog
 
 from Pycaso.deformation_class import Deformation
 from Pycaso.pression_selection_point import choisir_point
+from Pycaso.pression_selection_temps import choisir_plage
 from Pycaso.pression_class import PressionUz, temps_image
 from Pycaso.reconstruction_class import Detect3D
 from Pycaso.style_gui import Style
@@ -91,19 +92,26 @@ class PressionGUI:
             "fichier_pression": tk.StringVar(value=str(Path(p.dossier_essai) / p.fichier_pression)),
             "colonne_temps": tk.StringVar(value=str(p.colonne_temps)),
             "colonne_pression": tk.StringVar(value=str(p.colonne_pression)),
+            "colonne_debit_volumique": tk.StringVar(value="" if p.colonne_debit_volumique is None
+                                                    else str(p.colonne_debit_volumique)),
+            "colonne_debit_massique": tk.StringVar(value="" if p.colonne_debit_massique is None
+                                                   else str(p.colonne_debit_massique)),
             "separateur": tk.StringVar(value=next(k for k, v in self.SEPARATEURS.items() if v == p.separateur)),
             "lignes_entete": tk.StringVar(value=str(p.lignes_entete)),
             "pression_relative": tk.BooleanVar(value=p.pression_relative),
             "unite_pression": tk.StringVar(value=p.unite_pression),
             "decalage_temps": tk.StringVar(value=f"{p.decalage_temps:g}"),
             "interpolation": tk.StringVar(value=next(k for k, v in self.INTERPOLATIONS.items() if v == p.interpolation)),
-            "reference_deplacement": tk.StringVar(value=str(p.reference_deplacement)),
+            "reference_deplacement": tk.StringVar(value="" if p.reference_deplacement is None
+                                                  else str(p.reference_deplacement)),
             "centile": tk.StringVar(value=f"{p.centile:g}"),
             "sens_z": tk.StringVar(value=next(k for k, v in self.SENS.items() if v == p.inverser_z)),
             "point_centre": tk.StringVar(value="" if p.point_centre is None else str(p.point_centre)),
             "taille_grille": tk.StringVar(value=str(p.taille_grille)),
             "interpolation_deformation": tk.StringVar(value=p.interpolation_deformation),
         }
+        self.temps_photos = []
+        self.plage = (None, None)                      # dernière plage choisie (proposée si on relance)
         for nom, _ in self.CASES:
             self.v[nom] = tk.BooleanVar(value=bool(getattr(p, nom)))
         self._construire()
@@ -168,6 +176,12 @@ class PressionGUI:
         ttk.Label(lc, text="séparateur").grid(row=0, column=6, padx=(14, 4))
         ttk.Combobox(lc, textvariable=self.v["separateur"], state="readonly", values=list(self.SEPARATEURS),
                      width=12).grid(row=0, column=7)
+        for j, (cle, lib) in enumerate((("colonne_debit_volumique", "colonne débit volumique"),
+                                        ("colonne_debit_massique", "colonne débit massique"))):
+            ttk.Label(lc, text=lib).grid(row=1, column=2 * j, padx=(0 if j == 0 else 14, 4), pady=(4, 0), sticky="w")
+            ttk.Entry(lc, textvariable=self.v[cle], width=5).grid(row=1, column=2 * j + 1, pady=(4, 0))
+        ttk.Label(lc, text="vide = pas tracé (figure « tout = f(temps) »)", foreground=_GRIS).grid(
+            row=1, column=4, columnspan=4, sticky="w", padx=(14, 0), pady=(4, 0))
         ttk.Checkbutton(f, text="Pression relative (− première mesure du capteur)",
                         variable=self.v["pression_relative"]).grid(row=2, column=0, columnspan=2, sticky="w", **pad)
         lu = ttk.Frame(f)
@@ -184,6 +198,8 @@ class PressionGUI:
                      width=40).grid(row=1, column=1, columnspan=2, sticky="w", pady=(4, 0))
         self.lbl_pression = ttk.Label(f, wraplength=640, justify="left")
         self.lbl_pression.grid(row=4, column=0, columnspan=3, sticky="w", **pad)
+        ttk.Label(f, text="Début et fin de l'expérience : choisis sur la courbe du capteur après « Lancer »",
+                  foreground=_GRIS).grid(row=5, column=0, columnspan=3, sticky="w", **pad)
 
         # --- Uz max ---
         f = self._bloc("Uz max", 2)
@@ -282,10 +298,22 @@ class PressionGUI:
                         lignes_entete=int(self.v["lignes_entete"].get()))
         except ValueError:
             cols = {}
+        for cle in ("colonne_debit_volumique", "colonne_debit_massique"):
+            txt = self.v[cle].get().strip()
+            try:
+                cols[cle] = int(txt) if txt else None
+            except ValueError:
+                cols[cle] = None
+        try:
+            dec = float(self.v["decalage_temps"].get().replace(",", "."))
+        except ValueError:
+            dec = 0.0
         return PressionUz(dossier_essai=self.v["dossier_essai"].get().strip() or None,
                           source=self.v["source"].get() or "-",
                           fichier_pression=self.v["fichier_pression"].get().strip() or "data_ali.txt",
-                          separateur=sep, **cols, **kw)
+                          separateur=sep, pression_relative=self.v["pression_relative"].get(),
+                          unite_pression=self.v["unite_pression"].get().strip() or "mbar",
+                          decalage_temps=dec, **cols, **kw)
 
     # ----- mises à jour en direct -----
 
@@ -300,6 +328,7 @@ class PressionGUI:
     def _maj(self, *_):
         p = self._courant()
         self.plage_images = None
+        self.temps_photos = []
         if (p.dossier_source / "X3d.txt").is_file():
             with open(p.dossier_source / "X3d.txt") as fh:
                 nb_taches = len(fh.readline().split())
@@ -307,12 +336,14 @@ class PressionGUI:
             corr = p.est_corrigee
             self.lbl_source.configure(text=f"✔ {nb} images, {nb_taches} taches"
                                            + (" (0 = état plat)" if corr else ""), foreground=_VERT)
-            self.lbl_ref.configure(text="0 = état plat, 1 = 1re photo de l'essai" if corr
-                                   else "1 = 1re photo de l'essai (pas d'état plat : 0 = 1re photo)")
+            self.lbl_ref.configure(text="vide = 1re photo de la plage choisie ; "
+                                   + ("0 = état plat, 1 = 1re photo de l'essai" if corr
+                                      else "1 = 1re photo de l'essai (pas d'état plat : 0 = 1re photo)"))
             nb_photos = nb - (1 if corr else 0)
             images = p.images_essai()
             temps = [temps_image(f) for f in images[:nb_photos]]
             ok = [t for t in temps if t == t]
+            self.temps_photos = ok
             if len(images) < nb_photos:
                 self.lbl_images.configure(text=f"✘ {len(images)} image(s) dans video_extenso_left pour {nb_photos} "
                                                "photos dans la reconstruction", foreground=_ROUGE)
@@ -360,10 +391,16 @@ class PressionGUI:
         ct = self._nombre("colonne_temps", "Colonne du temps", erreurs, int, 0)
         cp = self._nombre("colonne_pression", "Colonne de la pression", erreurs, int, 0)
         le = self._nombre("lignes_entete", "Lignes d'en-tête", erreurs, int, 0)
-        ref = self._nombre("reference_deplacement", "Image de référence", erreurs, int)
+        ref = (self._nombre("reference_deplacement", "Image de référence", erreurs, int, defaut=None)
+               if self.v["reference_deplacement"].get().strip() else None)       # vide : 1re photo de la plage
         centile = self._nombre("centile", "Centile", erreurs, float, 50, 100, defaut=100.0)
         decalage = self._nombre("decalage_temps", "Décalage des horloges", erreurs, float, defaut=0.0)
         taille = self._nombre("taille_grille", "Taille de la grille", erreurs, int, 10, defaut=100)
+        debits = {}
+        for cle, nom in (("colonne_debit_volumique", "Colonne du débit volumique"),
+                         ("colonne_debit_massique", "Colonne du débit massique")):
+            debits[cle] = (self._nombre(cle, nom, erreurs, int, 0, defaut=None)
+                           if self.v[cle].get().strip() else None)
         p = self._courant()
         if not (p.dossier_source / "X3d.txt").is_file():
             erreurs.append("Aucune reconstruction choisie")
@@ -380,7 +417,7 @@ class PressionGUI:
         self.result = PressionUz(dossier_essai=self.v["dossier_essai"].get().strip(),
                                  source=self.v["source"].get(),
                                  fichier_pression=self.v["fichier_pression"].get().strip(),
-                                 colonne_temps=ct, colonne_pression=cp, lignes_entete=le,
+                                 colonne_temps=ct, colonne_pression=cp, lignes_entete=le, **debits,
                                  separateur=self.SEPARATEURS[self.v["separateur"].get()],
                                  pression_relative=self.v["pression_relative"].get(),
                                  unite_pression=self.v["unite_pression"].get().strip() or "mbar",
@@ -393,6 +430,13 @@ class PressionGUI:
                                  taille_grille=taille,
                                  interpolation_deformation=self.v["interpolation_deformation"].get(),
                                  **{nom: self.v[nom].get() for nom, _ in self.CASES})
+        # début et fin de l'expérience, choisis sur la courbe du capteur ; Annuler : retour aux paramètres
+        plage = choisir_plage(self.root, self.result, *self.plage, temps_photos=self.temps_photos)
+        if plage is None:
+            self.result = None
+            return
+        self.plage = plage
+        self.result.t_debut, self.result.t_fin = plage
         self.root.destroy()
 
 
