@@ -86,6 +86,51 @@ class Style:
         return s
 
     @classmethod
+    def zone_defilante(cls, root, marge_ecran=120):
+        """Cadre à barre de défilement verticale occupant root : y placer le contenu de la fenêtre.
+
+        La fenêtre prend la hauteur de son contenu, sans dépasser l'écran (moins marge_ecran) ;
+        au-delà, la barre et la molette font défiler la page. Renvoie le cadre intérieur.
+        """
+        canvas = tk.Canvas(root, highlightthickness=0, background=cls.FOND)
+        barre = ttk.Scrollbar(root, orient="vertical", command=canvas.yview)
+        corps = ttk.Frame(canvas)
+        fenetre = canvas.create_window((0, 0), window=corps, anchor="nw")
+        canvas.configure(yscrollcommand=barre.set)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        barre.grid(row=0, column=1, sticky="ns")
+        root.rowconfigure(0, weight=1)
+        root.columnconfigure(0, weight=1)
+
+        def ajuster(_e=None):
+            canvas.configure(scrollregion=canvas.bbox("all"), width=corps.winfo_reqwidth())
+            haut_max = root.winfo_screenheight() - marge_ecran
+            canvas.configure(height=min(corps.winfo_reqheight(), haut_max))
+            root.maxsize(10000, max(corps.winfo_reqheight(), 200))
+
+        def largeur(e):
+            canvas.itemconfigure(fenetre, width=max(e.width, corps.winfo_reqwidth()))
+
+        def molette(e):
+            if canvas.yview() != (0.0, 1.0):              # rien à faire si tout est visible
+                canvas.yview_scroll(-1 if (e.num == 4 or e.delta > 0) else 1, "units")
+
+        def activer(_e):                                  # la molette ne vise la page que sous la souris
+            for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                canvas.bind_all(seq, molette)
+
+        def desactiver(_e):
+            for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                canvas.unbind_all(seq)
+
+        corps.bind("<Configure>", ajuster)
+        canvas.bind("<Configure>", largeur)
+        canvas.bind("<Enter>", activer)
+        canvas.bind("<Leave>", desactiver)
+        root.resizable(False, True)
+        return corps
+
+    @classmethod
     def fenetre(cls, parent, titre):
         """tk.Toplevel au fond du thème (fenêtres secondaires)."""
         fen = tk.Toplevel(parent, background=cls.FOND)
