@@ -58,8 +58,9 @@ class ChoixPoint:
     RAYON_CLIC = 30                      # pixels d'écran : distance maximale d'un clic à la tache choisie
     C_TACHE, C_CHOIX, C_AUTO = "#4cc9f0", "#ff5c5c", "#ffd166"
 
-    def __init__(self, parent, pression, indice=None):
+    def __init__(self, parent, pression, indice=None, titre="Choix du point de mesure de E"):
         self.parent = parent
+        self.titre = titre
         d = pression._deformation()
         d.charger()                                    # exclusions, aberrants et sens de z comme le calcul
         self.x0, self.y0 = d.X[0], d.Y[0]
@@ -92,7 +93,7 @@ class ChoixPoint:
     def ouvrir(self):
         """Ouvre la fenêtre (bloquant). Renvoie le choix, ou None si annulé."""
         with matplotlib.rc_context(_RC_SOMBRE):
-            self.fen = Style.fenetre(self.parent, "Choix du point de mesure de E")
+            self.fen = Style.fenetre(self.parent, self.titre)
             self.fen.transient(self.parent)
             self.fen.grab_set()
             self._construire()
@@ -207,10 +208,10 @@ class ChoixPoint:
         self.fen.destroy()
 
 
-def choisir_point(parent, pression, indice=None):
+def choisir_point(parent, pression, indice=None, titre="Choix du point de mesure de E"):
     """Ouvre la fenêtre de choix ; renvoie {"indice", "x", "y", "auto"} ou None (annulé ou erreur)."""
     try:
-        return ChoixPoint(parent, pression, indice).ouvrir()
+        return ChoixPoint(parent, pression, indice, titre).ouvrir()
     except (OSError, ValueError) as e:
         messagebox.showerror("Choix du point", str(e), parent=parent)
         return None

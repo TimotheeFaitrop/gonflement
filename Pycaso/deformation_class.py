@@ -23,6 +23,13 @@ Cartographie K3 = f(K2) (option carte_k3_k2, tracée après toutes les autres fi
     sont comptés dans un histogramme 2D (K2 > 0 en abscisse, −1 ≤ K3 ≤ 1 en ordonnée), tracé en
     fréquence avec une échelle de couleur logarithmique.
 
+Profils radiaux (option profils, tracés après les cartes) :
+    pour chaque courbe (grandeur, composante, image), la valeur est moyennée sur des anneaux concentriques
+    autour de l'axe (tache point_axe, par défaut la plus proche du centre de la zone initiale), en fonction
+    du rayon r dans la configuration initiale (de 0 au rayon de l'échantillon, le même pour toutes les
+    images). La plage d'incertitude est l'écart-type (ou le min-max) des valeurs de l'anneau, c'est-à-dire
+    la variation selon θ. Composantes polaires disponibles : rr, θθ, rθ (tenseurs), radiale (vecteurs).
+
 Organisation des dossiers (dossier_essai = ex. Expériences/<date>/essai1) :
     <essai>/reconstruction/<source>/   X3d.txt, Y3d.txt, Z3d.txt (entrée, source = Lpform_4, nZ_12...)
     <essai>/deformation/<source>/      champs_<n>.npz et figures (sortie)
@@ -74,6 +81,10 @@ class Deformation:
         "griddata": (),
     }
     MASQUES = ("disque", "enveloppe", "aucun")
+    # profils radiaux : composantes proposées selon la nature de la grandeur
+    COMPOSANTES_POLAIRES = ("rr", "θθ", "rθ")
+    COMPOSANTES_VECTEUR = ("x", "y", "z", "radiale", "norme")
+    INCERTITUDES = ("ecart-type", "min-max", "aucune")
 
     VIGNETTES_PAR_LIGNE = 3
     
@@ -100,7 +111,7 @@ class Deformation:
                                             # source corrigée, sinon état serré) ; None = épaisseur non calculée
                  # --- Images et figures ---
                  images=(-1,),              # indices des images traitées (-1 = dernière)
-                 grandeurs=("F",),          # grandeurs tracées (clés de GRANDEURS)
+                 grandeurs=(),          # grandeurs tracées (clés de GRANDEURS)
                  composantes=("xx", "yy", "zz"),   # composantes tracées des tenseurs
                  colormap="viridis",        # colormap de toutes les figures (nom matplotlib : "plasma", "coolwarm", "RdBu_r"...) ;
                                             # sur une page, toutes les vignettes partagent la même échelle et une seule barre
@@ -117,7 +128,16 @@ class Deformation:
                  carte_images=(0, -1, 1),   # intervalle d'images : (première, dernière incluse, pas) ; -1 = dernière
                  taille_zone=1,             # côté d'une mini-zone, en points de grille (1 = chaque point, comme les cartes K2 / K3)
                  bins_k2=150,                # résolution de l'histogramme : nombre de cases sur l'axe K2 (n'a rien de spatial)
-                 bins_k3=150):              # idem sur l'axe K3 (entre -1 et 1)
+                 bins_k3=150,               # idem sur l'axe K3 (entre -1 et 1)
+                 # --- Profils radiaux (après les cartes) ---
+                 profils=(),                # courbes : (grandeur, composante, image[, graphe]) ; composante "" pour
+                                            # un scalaire, "x".."norme"/"radiale" pour U, "xx".."rθ" pour un tenseur ;
+                                            # graphe : numéro du graphique (sans numéro : un graphique par
+                                            # grandeur et composante)
+                 profil_anneaux=30,         # nombre d'anneaux entre r = 0 et le rayon de l'échantillon
+                 profil_incertitude="ecart-type",   # plage tracée : "ecart-type", "min-max" ou "aucune"
+                 point_axe=None):           # tache du centre (colonne de X3d) ; None = la plus proche du centre
+                                            # de la zone initiale (comme le script 8)
         for nom, val, choix in (("interpolation", interpolation, self.INTERPOLATIONS),
                                 ("masque", masque, self.MASQUES)):
             if val not in choix:
@@ -179,8 +199,26 @@ class Deformation:
         self.bins_k2 = int(bins_k2)
         self.bins_k3 = int(bins_k3)
         self.carte = None
+        self.profils = tuple((str(p[0]), str(p[1] or ""), int(p[2]),
+                              int(p[3]) if len(p) > 3 and p[3] is not None else None) for p in profils)
+        for g, c, _, _ in self.profils:
+            if g not in self.GRANDEURS:
+                raise ValueError(f"Profil : grandeur inconnue {g}")
+            if c not in self.composantes_profil(g):
+                raise ValueError(f"Profil : composante {c!r} impossible pour {g} "
+                                 f"(choix : {', '.join(self.composantes_profil(g)) or 'aucune'})")
+            if g == "h" and epaisseur_initiale is None:
+                raise ValueError("Profil de h (épaisseur) : donner epaisseur_initiale (h0, mm)")
+        if int(profil_anneaux) < 2:
+            raise ValueError("profil_anneaux : au moins 2 anneaux")
+        if profil_incertitude not in self.INCERTITUDES:
+            raise ValueError(f"profil_incertitude : {', '.join(self.INCERTITUDES)}")
+        self.profil_anneaux = int(profil_anneaux)
+        self.profil_incertitude = profil_incertitude
+        self.point_axe = None if point_axe is None else int(point_axe)
+        self.resultats_profils = None
 
-    RESULTATS = ("X", "Y", "Z", "grille", "champs", "z_inverse",  "_r_ref", "carte")
+    RESULTATS = ("X", "Y", "Z", "grille", "champs", "z_inverse",  "_r_ref", "carte", "resultats_profils")
 
     def parametres(self):
         """Paramètres sous forme de dictionnaire (pour affichage)."""
@@ -266,6 +304,9 @@ class Deformation:
         if self.carte_k3_k2:                      # en dernier, après tous les autres tracés
             self.carte = self.calculer_carte_k3_k2()
             self.tracer_carte_k3_k2()
+        if self.profils:
+            self.resultats_profils = self.calculer_profils()
+            self.tracer_profils()
         return self.champs
 
     def charger(self):
@@ -510,6 +551,184 @@ class Deformation:
         ax.set_title(f"K3 = f(K2) - {self.source}\nimages {images[0]} à {images[-1]}, "
                      f"{c['nb_couples']} couples")
         self._finir_figure(fig, f"Carte_K3_K2_{images[0]}a{images[-1]}-{nb}.svg")
+
+    # ----- profils radiaux -----
+
+    @classmethod
+    def composantes_profil(cls, grandeur):
+        """Composantes proposées pour le profil d'une grandeur ("" pour un scalaire)."""
+        nature = cls.GRANDEURS[grandeur][1]
+        if nature == "tenseur":
+            sym = grandeur not in cls.TENSEURS_NON_SYMETRIQUES
+            return tuple(c for c in cls.COMPOSANTES if not (sym and c in cls.NON_SYMETRIQUES)) \
+                + cls.COMPOSANTES_POLAIRES
+        if nature == "vecteur":
+            return cls.COMPOSANTES_VECTEUR
+        return ("",)
+
+    @staticmethod
+    def indice_centre(X0, Y0, Z0):
+        """Tache (colonne de X3d) la plus proche du centre de la zone initiale (même choix que PressionUz)."""
+        ok = np.isfinite(X0) & np.isfinite(Y0) & np.isfinite(Z0)
+        if not ok.any():
+            raise ValueError("Aucune tache valide à l'image 0")
+        xc, yc = (X0[ok].min() + X0[ok].max()) / 2, (Y0[ok].min() + Y0[ok].max()) / 2
+        dist = np.hypot(X0 - xc, Y0 - yc)
+        dist[~ok] = np.inf
+        return int(np.argmin(dist))
+
+    @staticmethod
+    def nom_courbe(grandeur, composante):
+        return f"{grandeur} {composante}".strip() if composante not in ("x", "y", "z") else f"{grandeur}{composante}"
+
+    def _valeurs_profil(self, champs, grandeur, composante, cos, sin):
+        """Champ scalaire (n, n) d'une grandeur et d'une composante (cartésienne ou polaire)."""
+        v = champs[grandeur]
+        nature = self.GRANDEURS[grandeur][1]
+        if nature == "scalaire":
+            return v
+        if nature == "vecteur":
+            if composante == "norme":
+                return np.linalg.norm(v, axis=-1)
+            if composante == "radiale":
+                return v[..., 0] * cos + v[..., 1] * sin
+            return v[..., "xyz".index(composante)]
+        if composante in self.COMPOSANTES:
+            i, j = self.COMPOSANTES[composante]
+            return v[..., i, j]
+        # composantes polaires : base (e_r, e_θ, e_z) au point, tenseur Q T Qᵀ
+        er = np.stack((cos, sin, np.zeros_like(cos)), axis=-1)
+        et = np.stack((-sin, cos, np.zeros_like(cos)), axis=-1)
+        a, b = {"rr": (er, er), "θθ": (et, et), "rθ": (er, et)}[composante]
+        return np.einsum("...i,...ij,...j->...", a, v, b)
+
+    def calculer_profils(self):
+        """Moyenne de chaque courbe sur des anneaux autour de l'axe, en fonction du rayon initial.
+
+        Renvoie un dictionnaire : centre (x0, y0), indice_centre, r (milieu des anneaux), bords,
+        rayon_max et courbes : liste de dict (grandeur, composante, image, moyenne, ecart_type,
+        min, max, nb) sur les anneaux.
+        """
+        g = self.grille
+        nb = len(self.X)
+        j = self.indice_centre(self.X[0], self.Y[0], self.Z[0]) if self.point_axe is None else self.point_axe
+        if not (0 <= j < self.X.shape[1]) or not np.isfinite([self.X[0, j], self.Y[0, j]]).all():
+            raise ValueError(f"Tache du centre {j} absente de l'image 0")
+        xc, yc = self.X[0, j], self.Y[0, j]
+        dx, dy = g["X"] - xc, g["Y"] - yc
+        r = np.hypot(dx, dy)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            cos, sin = np.where(r > 0, dx / r, 1.0), np.where(r > 0, dy / r, 0.0)
+        rayon_max = float(r[g["dedans"]].max())
+        bords = np.linspace(0, rayon_max, self.profil_anneaux + 1)
+        anneau = np.clip(np.digitize(r, bords) - 1, 0, self.profil_anneaux - 1)
+        print(f"Profils radiaux : centre = tache {j}{' (automatique)' if self.point_axe is None else ''} "
+              f"(x0 = {xc:.4g} mm, y0 = {yc:.4g} mm), rayon de l'échantillon {rayon_max:.4g} mm, "
+              f"{self.profil_anneaux} anneaux")
+
+        calcules = {}                              # champs des images hors de self.images, calculés une fois
+        courbes = []
+        for k, (grandeur, comp, image, graphe) in enumerate(self.profils):
+            num = range(nb)[image]
+            print(f"Profils radiaux : courbe {k + 1} / {len(self.profils)}", end="\r")
+            if num in self.champs:
+                champs = self.champs[num]
+            else:
+                if num not in calcules:
+                    calcules[num] = self.calculer(num)
+                champs = calcules[num]
+            v = self._valeurs_profil(champs, grandeur, comp, cos, sin)
+            ok = np.isfinite(v) & g["dedans"]
+            stats = {cle: np.full(self.profil_anneaux, np.nan) for cle in ("moyenne", "ecart_type", "min", "max")}
+            nb_pts = np.zeros(self.profil_anneaux, dtype=int)
+            for a in range(self.profil_anneaux):
+                vals = v[ok & (anneau == a)]
+                nb_pts[a] = vals.size
+                if vals.size:
+                    stats["moyenne"][a], stats["ecart_type"][a] = vals.mean(), vals.std()
+                    stats["min"][a], stats["max"][a] = vals.min(), vals.max()
+            courbes.append(dict(grandeur=grandeur, composante=comp, image=num, nb=nb_pts,
+                                graphe=graphe if graphe is not None else f"{grandeur} {comp}", **stats))
+        print()
+        return {"centre": np.array([xc, yc]), "indice_centre": j, "r": (bords[:-1] + bords[1:]) / 2,
+                "bords": bords, "rayon_max": rayon_max, "courbes": courbes}
+
+    def tracer_profils(self):
+        """Une fenêtre par numéro de graphe (ou, sans numéro, par grandeur et composante) ; une courbe par
+        (grandeur, composante, image) : moyenne sur l'anneau et plage d'incertitude (écart-type ou min-max).
+        Dans une fenêtre, une même grandeur garde sa couleur ; chaque image a son style de trait et son
+        marqueur. Toutes les fenêtres s'ouvrent ensemble."""
+        res = self.resultats_profils
+        nb = len(self.X)
+        r = res["r"]
+        if self.enregistrer_champs or self.enregistrer_figures:
+            self.dossier_sortie.mkdir(parents=True, exist_ok=True)
+        if self.enregistrer_champs:              # tableau : r puis, pour chaque courbe, moyenne, écart-type, min, max, nb
+            colonnes, entete = [r], ["r_mm"]
+            for c in res["courbes"]:
+                nom = f"{self.nom_courbe(c['grandeur'], c['composante'])}_image{c['image']}".replace(" ", "_")
+                for cle in ("moyenne", "ecart_type", "min", "max", "nb"):
+                    colonnes.append(c[cle])
+                    entete.append(f"{nom}_{cle}")
+            np.savetxt(self.dossier_sortie / "profils_radiaux.csv", np.column_stack(colonnes), delimiter=",",
+                       header=",".join(entete), comments="", fmt="%.6g")
+            print(f"Profils radiaux enregistrés dans {self.dossier_sortie} (profils_radiaux.csv)")
+        if not (self.enregistrer_figures or self.afficher_figures):
+            return
+
+        groupes = {}                                     # graphe -> courbes, dans l'ordre
+        for c in res["courbes"]:
+            groupes.setdefault(c["graphe"], []).append(c)
+        couleurs = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+        styles = ("-", "--", ":", "-.", (0, (5, 1, 1, 1, 1, 1)), (0, (8, 3)))
+        marqueurs = ("o", "s", "^", "D", "v", "P")
+        plage = {"ecart-type": "moyenne ± écart-type selon θ", "min-max": "moyenne, min et max selon θ",
+                 "aucune": "moyenne selon θ"}[self.profil_incertitude]
+        figures = []
+        for k_graphe, (graphe, courbes) in enumerate(groupes.items(), start=1):
+            fig, ax = plt.subplots(figsize=(10, 6), layout="constrained")
+            noms = list(dict.fromkeys(self.nom_courbe(c["grandeur"], c["composante"]) for c in courbes))
+            vus = {}                                     # grandeur -> nombre d'images déjà tracées
+            for c in courbes:
+                nom = self.nom_courbe(c["grandeur"], c["composante"])
+                coul = couleurs[noms.index(nom) % len(couleurs)]
+                k = vus.get(nom, 0)
+                vus[nom] = k + 1
+                etiquette = f"image {c['image']}" if len(noms) == 1 else f"{nom} - image {c['image']}"
+                ax.plot(r, c["moyenne"], linestyle=styles[k % len(styles)], marker=marqueurs[k % len(marqueurs)],
+                        ms=4, mfc="none" if k else coul, color=coul, label=etiquette)
+                if self.profil_incertitude == "ecart-type":
+                    bas, haut = c["moyenne"] - c["ecart_type"], c["moyenne"] + c["ecart_type"]
+                elif self.profil_incertitude == "min-max":
+                    bas, haut = c["min"], c["max"]
+                else:
+                    continue
+                ax.fill_between(r, bas, haut, color=coul, alpha=0.15, lw=0)
+            if len(noms) == 1:                           # une seule grandeur : son titre complet
+                c = courbes[0]
+                titre = self.GRANDEURS[c["grandeur"]][0] + (f" - composante {c['composante']}"
+                                                             if c["composante"] else "")
+            else:
+                titre = ", ".join(noms)
+            numero = graphe if isinstance(graphe, int) else k_graphe
+            ax.set_ylabel(" , ".join(noms))
+            ax.set_xlabel("r (mm), rayon dans la configuration initiale")
+            ax.set_xlim(0, res["rayon_max"])
+            ax.grid(alpha=0.3)
+            ax.legend(fontsize=9, loc="best")
+            ax.set_title(f"Graphe {numero} : {titre}\n{self.source} - {plage} - centre : tache "
+                         f"{res['indice_centre']}", fontsize=11)
+            try:
+                fig.canvas.manager.set_window_title(f"Profils radiaux - graphe {numero}")
+            except AttributeError:
+                pass
+            if self.enregistrer_figures:
+                fig.savefig(self.dossier_sortie / f"Profils_radiaux_graphe{numero}-{nb}.svg")
+            figures.append(fig)
+        if self.afficher_figures:
+            plt.show()                                   # toutes les fenêtres en même temps
+        for fig in figures:
+            plt.close(fig)
 
     # ----- figures -----
 

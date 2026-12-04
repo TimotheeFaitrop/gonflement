@@ -16,6 +16,16 @@ from matplotlib import colormaps
 
 from Pycaso.correction_class import Correction
 from Pycaso.deformation_class import Deformation
+from Pycaso.pression_class import PressionUz
+from Pycaso.pression_selection_point import choisir_point
+
+
+def _choisir_point_titre(parent, pression, indice, titre):
+    """choisir_point avec un titre de fenêtre ; sans titre si pression_selection_point.py est ancien."""
+    try:
+        return choisir_point(parent, pression, indice, titre=titre)
+    except TypeError:
+        return choisir_point(parent, pression, indice)
 from Pycaso.reconstruction_class import Detect3D
 from Pycaso.style_gui import Style
 
@@ -28,6 +38,31 @@ _AIDE_IMAGES = "ex. 0, 10:20, -1   (a:b = de a à b inclus ; -1 = dernière)"
 # colormaps proposées dans la liste ; n'importe quel autre nom matplotlib peut être tapé (ex. "Spectral", "viridis_r")
 _COLORMAPS = ("viridis", "plasma", "inferno", "magma", "cividis", "turbo", "jet",
               "coolwarm", "RdBu_r", "seismic", "Spectral_r", "gray")
+
+
+# ----- listes déroulantes ouvertes vers le haut (bas de page) -----
+
+def _menu_vers_le_haut(cb):
+    """La liste de la Combobox cb s'ouvre au-dessus du champ au lieu d'en dessous."""
+    def placer():
+        try:
+            pop = cb.tk.call("ttk::combobox::PopdownWindow", cb)
+            if not cb.tk.call("winfo", "ismapped", pop):
+                cb.after(5, placer)                  # liste pas encore affichée
+                return
+            haut = int(cb.tk.call("winfo", "reqheight", pop))
+            larg = int(cb.tk.call("winfo", "reqwidth", pop))
+            cb.tk.call("wm", "geometry", pop, f"{max(larg, cb.winfo_width())}x{haut}"
+                                              f"+{cb.winfo_rootx()}+{max(0, cb.winfo_rooty() - haut)}")
+        except tk.TclError:
+            pass
+
+    precedent = cb.cget("postcommand")
+    def avant():
+        if precedent:
+            cb.tk.call(precedent)
+        cb.after(1, placer)
+    cb.configure(postcommand=avant)
 
 
 # ----- images -----
@@ -176,6 +211,9 @@ class DeformationGUI:
     }
     SENS = {"auto (dôme vers le haut)": None, "inverser": True, "garder": False}
     PAD = _PAD
+    INCERTITUDES = {"écart-type selon θ (moyenne ± σ)": "ecart-type", "min - max selon θ": "min-max",
+                    "aucune": "aucune"}
+    coord_axe = None                   # {"indice", "x", "y", "auto"} de la tache choisie à la main, sinon None
 
     def __init__(self):
         self.result = None
@@ -187,10 +225,13 @@ class DeformationGUI:
         self._construire()
         self.v["dossier_essai"].trace_add("write", self._maj_sources)
         self.v["source"].trace_add("write", self._maj)
+        for k in ("dossier_essai", "source"):          # autre essai / autre reconstruction : centre automatique
+            self.v[k].trace_add("write", self._reinit_axe)
         self._maj_sources()
         self._maj_calcul()
         self._maj_carte()
         self._maj_epaisseur()
+        self._maj_axe()
 
     def ask(self):
         """Affiche la fenêtre ; renvoie un Deformation rempli, ou None si annulé."""
@@ -224,6 +265,12 @@ class DeformationGUI:
                          ("bins_k2", d.bins_k2), ("bins_k3", d.bins_k3)):
             self.v[cle] = tk.StringVar(value=str(val))
         self.v_grandeurs = {g: tk.BooleanVar(value=g in d.grandeurs) for g in Deformation.GRANDEURS}
+        # profils radiaux
+        self.v["profil_anneaux"] = tk.StringVar(value=str(d.profil_anneaux))
+        self.v["profil_incertitude"] = tk.StringVar(
+            value=next(k for k, v in self.INCERTITUDES.items() if v == d.profil_incertitude))
+        self.v["point_axe"] = tk.StringVar(value="" if d.point_axe is None else str(d.point_axe))
+        self.lignes_profil = []                 # une ligne = dict : cadre, graphe, grandeur, composante, images
         self.v["epaisseur_initiale"] = tk.StringVar(
             value="" if d.epaisseur_initiale is None else f"{d.epaisseur_initiale:g}")
         self.v_composantes = {c: tk.BooleanVar(value=c in d.composantes) for c in Deformation.COMPOSANTES}
@@ -391,9 +438,48 @@ class DeformationGUI:
         ttk.Label(lb, text="(finesse des axes K2 / K3 du graphique : 20 = grossier, 150 = fin)",
                   foreground=_GRIS).grid(row=0, column=4, padx=(10, 0))
 
+        # --- Profils radiaux ---
+        f = self._bloc("Profils radiaux : moyenne selon θ en fonction du rayon r (configuration initiale) - "
+                       "un graphe = une fenêtre", 4)
+        ttk.Label(f, text="Courbes").grid(row=0, column=0, sticky="nw", **pad)
+        self.cadre_profils = ttk.Frame(f)
+        self.cadre_profils.grid(row=0, column=1, columnspan=2, sticky="w", **pad)
+        self.lbl_profils = ttk.Label(self.cadre_profils, foreground=_GRIS,
+                                     text="aucune courbe : « + Ajouter une courbe » pour en tracer")
+        lb = ttk.Frame(f)
+        lb.grid(row=1, column=1, columnspan=2, sticky="w", **pad)
+        ttk.Button(lb, text="+ Ajouter une courbe", command=self._ajouter_profil).grid(row=0, column=0)
+        ttk.Button(lb, text="+ Nouveau graphe", command=lambda: self._ajouter_profil(nouveau_graphe=True)).grid(
+            row=0, column=1, padx=(6, 0))
+        ttk.Label(lb, text="une courbe par image de chaque ligne ; même numéro de graphe = même graphique "
+                           "(grandeurs différentes possibles)", foreground=_GRIS).grid(row=0, column=2, padx=(10, 0))
+        self.ligne_h0 = ttk.Frame(f)                  # visible seulement si une courbe trace l'épaisseur h
+        ttk.Label(self.ligne_h0, text="Épaisseur initiale h0").grid(row=0, column=0, padx=(0, 4))
+        ttk.Entry(self.ligne_h0, textvariable=self.v["epaisseur_initiale"], width=8).grid(row=0, column=1)
+        ttk.Label(self.ligne_h0, text="mm, nécessaire pour h = h0 / J (épaisseur à l'image 0 : état plat si "
+                                      "source corrigée, sinon état serré)", foreground=_ORANGE).grid(
+            row=0, column=2, padx=(8, 0))
+        la = ttk.Frame(f)
+        la.grid(row=3, column=0, columnspan=3, sticky="w", **pad)
+        ttk.Label(la, text="Anneaux").grid(row=0, column=0, padx=(0, 4))
+        ttk.Entry(la, textvariable=self.v["profil_anneaux"], width=6).grid(row=0, column=1)
+        ttk.Label(la, text="de r = 0 au rayon de l'échantillon").grid(row=0, column=2, padx=(4, 16))
+        ttk.Label(la, text="Incertitude").grid(row=0, column=3, padx=(0, 4))
+        cb = ttk.Combobox(la, textvariable=self.v["profil_incertitude"], state="readonly",
+                          values=list(self.INCERTITUDES), width=30)
+        cb.grid(row=0, column=4)
+        _menu_vers_le_haut(cb)
+        ttk.Label(f, text="Centre").grid(row=4, column=0, sticky="w", **pad)
+        lc = ttk.Frame(f)
+        lc.grid(row=4, column=1, columnspan=2, sticky="w", **pad)
+        ttk.Button(lc, text="Choisir sur la photo…", command=self._choisir_axe).grid(row=0, column=0)
+        self.lbl_axe = ttk.Label(lc, foreground=_GRIS)
+        self.lbl_axe.grid(row=0, column=1, padx=(10, 0))
+        self._placer_profils()
+
         # --- Boutons ---
         fb = ttk.Frame(self.corps)
-        fb.grid(row=4, column=0, sticky="e", **pad)
+        fb.grid(row=5, column=0, sticky="e", **pad)
         ttk.Button(fb, text="Annuler", command=self.root.destroy).grid(row=0, column=0, **pad)
         ttk.Button(fb, text="Lancer", command=self._on_ok).grid(row=0, column=1, **pad)
         self.root.bind("<Return>", lambda _e: self._on_ok())
@@ -464,7 +550,119 @@ class DeformationGUI:
 
     def _maj_epaisseur(self, *_):
         """La saisie de h0 n'est active que si l'épaisseur est cochée."""
-        self.e_epaisseur.configure(state="normal" if self.v_grandeurs["h"].get() else "disabled")
+        profil_h = self._profil_h()
+        self.e_epaisseur.configure(state="normal" if self.v_grandeurs["h"].get() or profil_h else "disabled")
+        if hasattr(self, "ligne_h0"):
+            if profil_h:
+                self.ligne_h0.grid(row=2, column=1, columnspan=2, sticky="w", **self.PAD)
+            else:
+                self.ligne_h0.grid_remove()
+
+    def _profil_h(self):
+        """Une courbe de profil trace-t-elle l'épaisseur h ?"""
+        return any(l["grandeur"].get() == "h" for l in getattr(self, "lignes_profil", []))
+
+    # ----- profils radiaux -----
+
+    def _ajouter_profil(self, grandeur="U", composante="z", images="-1", graphe=None, nouveau_graphe=False):
+        """Nouvelle ligne de courbe ; par défaut dans le même graphe que la ligne précédente."""
+        numeros = [self._numero_graphe(l) for l in self.lignes_profil]
+        numeros = [n for n in numeros if n is not None]
+        if graphe is None:
+            graphe = (max(numeros, default=0) + 1) if nouveau_graphe or not numeros else numeros[-1]
+        ligne = ttk.Frame(self.cadre_profils)
+        item = {"cadre": ligne, "graphe": tk.StringVar(value=str(graphe)), "grandeur": tk.StringVar(value=grandeur),
+                "composante": tk.StringVar(value=composante), "images": tk.StringVar(value=images)}
+        ttk.Label(ligne, text="graphe").grid(row=0, column=0, padx=(0, 4))
+        ttk.Spinbox(ligne, textvariable=item["graphe"], from_=1, to=99, width=3).grid(row=0, column=1)
+        cbg = ttk.Combobox(ligne, textvariable=item["grandeur"], state="readonly",
+                           values=list(Deformation.GRANDEURS), width=5)
+        cbg.grid(row=0, column=2, padx=(10, 0))
+        _menu_vers_le_haut(cbg)
+        item["cb_composante"] = ttk.Combobox(ligne, textvariable=item["composante"], state="readonly", width=8)
+        item["cb_composante"].grid(row=0, column=3, padx=(4, 0))
+        _menu_vers_le_haut(item["cb_composante"])
+        ttk.Label(ligne, text="images").grid(row=0, column=4, padx=(10, 4))
+        ttk.Entry(ligne, textvariable=item["images"], width=16).grid(row=0, column=5)
+        ttk.Button(ligne, text="Choisir…", command=lambda: self._choisir_images_profil(item["images"])).grid(
+            row=0, column=6, padx=(4, 0))
+        ttk.Button(ligne, text="✕", width=3, command=lambda: self._retirer_profil(item)).grid(
+            row=0, column=7, padx=(4, 0))
+        cbg.bind("<<ComboboxSelected>>", lambda _e: self._maj_composantes(item))
+        self.lignes_profil.append(item)
+        self._maj_composantes(item)
+        self._placer_profils()
+
+    @staticmethod
+    def _numero_graphe(item):
+        try:
+            return int(item["graphe"].get())
+        except ValueError:
+            return None
+
+    def _maj_composantes(self, item):
+        """Composantes proposées selon la grandeur ; aucune pour un scalaire."""
+        comps = Deformation.composantes_profil(item["grandeur"].get())
+        if comps == ("",):
+            item["composante"].set("")
+            item["cb_composante"].configure(values=[], state="disabled")
+        else:
+            item["cb_composante"].configure(values=list(comps), state="readonly")
+            if item["composante"].get() not in comps:
+                item["composante"].set(comps[0])
+        self._maj_epaisseur()
+
+    def _retirer_profil(self, item):
+        item["cadre"].destroy()
+        self.lignes_profil.remove(item)
+        self._placer_profils()
+        self._maj_epaisseur()
+
+    def _placer_profils(self):
+        for k, item in enumerate(self.lignes_profil):
+            item["cadre"].grid(row=k, column=0, sticky="w", pady=1)
+        if self.lignes_profil:
+            self.lbl_profils.grid_forget()
+        else:
+            self.lbl_profils.grid(row=0, column=0, sticky="w")
+
+    def _choisir_images_profil(self, var):
+        infos = self._courant().infos()
+        if infos is None:
+            messagebox.showerror("Images de la courbe", "X3d.txt introuvable : impossible de lister "
+                                 "les images.\nVérifier le dossier de l'essai.", parent=self.root)
+            return
+        _choisir_images(self.root, infos[0], var, "Images de la courbe")
+
+    def _maj_axe(self, *_):
+        txt = self.v["point_axe"].get().strip()
+        if not txt:
+            texte = "automatique : tache la plus proche du centre de la zone initiale"
+        else:
+            c = self.coord_axe
+            texte = f"tache {txt}" + (f" (x0 = {c['x']:.4g} mm, y0 = {c['y']:.4g} mm)" if c else "")
+        self.lbl_axe.configure(text=texte)
+
+    def _reinit_axe(self, *_):
+        self.coord_axe = None
+        self.v["point_axe"].set("")
+        self._maj_axe()
+
+    def _choisir_axe(self):
+        d = self._courant()
+        if d.infos() is None:
+            messagebox.showerror("Centre des profils", "Aucune reconstruction choisie", parent=self.root)
+            return
+        p = PressionUz(dossier_essai=d.dossier_essai, source=d.source,
+                       exclusions_manuelles=self.v["exclusions_manuelles"].get(),
+                       inverser_z=self.SENS[self.v["sens_z"].get()])
+        txt = self.v["point_axe"].get().strip()
+        res = _choisir_point_titre(self.root, p, int(txt) if txt else None, "Centre des profils radiaux")
+        if res is None:
+            return
+        self.coord_axe = None if res["auto"] else res
+        self.v["point_axe"].set("" if res["auto"] else str(res["indice"]))
+        self._maj_axe()
 
     def _choisir_images(self):
         infos = self._courant().infos()
@@ -525,10 +723,30 @@ class DeformationGUI:
             images = ()
             erreurs.append("Images : entiers ou plages a:b séparés par des virgules (ex. 0, 10:20, -1)")
         grandeurs = tuple(g for g, v in self.v_grandeurs.items() if v.get())
+        # profils radiaux : une courbe par image de chaque ligne
+        profils, images_profils = [], ()
+        for k, item in enumerate(self.lignes_profil, start=1):
+            graphe = self._numero_graphe(item)
+            if graphe is None or graphe < 1:
+                erreurs.append(f"Profil {k} : numéro de graphe entier ≥ 1 attendu")
+                continue
+            try:
+                ims = _lire_images(item["images"].get())
+                if not ims:
+                    raise ValueError
+            except ValueError:
+                erreurs.append(f"Profil {k} : images = entiers ou plages a:b (ex. -1 ou 5, 10:20)")
+                continue
+            profils += [(item["grandeur"].get(), item["composante"].get(), n, graphe) for n in ims]
+            images_profils += tuple(ims)
+        anneaux = self._nombre("profil_anneaux", "Profils : anneaux", erreurs, int, 2, defaut=30)
         epaisseur = None
-        if "h" in grandeurs:
-            epaisseur = self._nombre("epaisseur_initiale", "Épaisseur initiale h0", erreurs, float, 0,
-                                     strict=True, defaut=None)
+        if "h" in grandeurs or any(p[0] == "h" for p in profils):
+            if not self.v["epaisseur_initiale"].get().strip():
+                erreurs.append("Épaisseur h tracée : donner l'épaisseur initiale h0 (mm)")
+            else:
+                epaisseur = self._nombre("epaisseur_initiale", "Épaisseur initiale h0", erreurs, float, 0,
+                                         strict=True, defaut=None)
         composantes = tuple(c for c, v in self.v_composantes.items() if v.get())
         if any(Deformation.GRANDEURS[g][1] == "tenseur" for g in grandeurs) and not composantes:
             erreurs.append("Composantes : en cocher au moins une pour tracer un tenseur")
@@ -539,7 +757,8 @@ class DeformationGUI:
             if infos is None:
                 erreurs.append(f"X3d.txt, Y3d.txt, Z3d.txt introuvables dans {d.dossier_entree}")
             else:
-                hors = [n for n in images + (ref,) + bornes_carte if not -infos[0] <= n < infos[0]]
+                hors = [n for n in images + (ref,) + bornes_carte + images_profils
+                        if not -infos[0] <= n < infos[0]]
                 if hors:
                     erreurs.append(f"Images hors limites : {hors} "
                                    f"({infos[0]} images : 0 à {infos[0] - 1})")
@@ -562,6 +781,10 @@ class DeformationGUI:
                                   images=images, grandeurs=grandeurs, composantes=composantes,
                                   colormap=colormap,
                                   **{nom: self.v[nom].get() for nom, _ in self.CASES},
+                                  profils=profils, profil_anneaux=anneaux,
+                                  profil_incertitude=self.INCERTITUDES[self.v["profil_incertitude"].get()],
+                                  point_axe=int(self.v["point_axe"].get()) if self.v["point_axe"].get().strip()
+                                  else None,
                                   **carte)
         self.root.destroy()
 
