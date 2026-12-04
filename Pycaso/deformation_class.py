@@ -14,6 +14,7 @@ construite sur la configuration initiale (image 0) ; on en déduit, pour chaque 
     I1, I2  invariants de C
     K2   norme de la partie déviatorique de H : sqrt(dev(H) : dev(H)), dev(H) = H − tr(H)/3 I
     K3   3 sqrt(6) det(dev(H)) / K2³   (−1 ≤ K3 ≤ 1 : type de sollicitation)
+    h    épaisseur h0 · λ3 = h0 / J        (incompressibilité ; h0 = épaisseur à l'image 0)
 
 Cartographie K3 = f(K2) (option carte_k3_k2, tracée après toutes les autres figures) :
     la zone initiale est découpée en mini-zones carrées de taille_zone x taille_zone points de grille ;
@@ -55,6 +56,7 @@ class Deformation:
         "I2": ("Second invariant I2", "scalaire"),
         "K2": ("Invariant K2 = sqrt(dev(H):dev(H))", "scalaire"),
         "K3": ("Invariant K3 = 3√6 det(dev(H)) / K2³", "scalaire"),
+        "h":  ("Épaisseur h = h0 / J (mm)", "scalaire"),
     }
     COMPOSANTES = {"xx": (0, 0), "yy": (1, 1), "zz": (2, 2),
                    "xy": (0, 1), "xz": (0, 2), "yz": (1, 2),
@@ -94,6 +96,8 @@ class Deformation:
                  rayon_masque=1.0,          # rayon du disque / demi-largeur de la zone initiale
                  inverser_z=None,           # changer le signe de Z : None = auto (dôme vers le haut), True / False
                  exclusions_manuelles=True, # retirer les taches exclues à la main (retouche_gui)
+                 epaisseur_initiale=None,   # h0 (mm) : épaisseur de la membrane à l'image 0 (état plat si
+                                            # source corrigée, sinon état serré) ; None = épaisseur non calculée
                  # --- Images et figures ---
                  images=(-1,),              # indices des images traitées (-1 = dernière)
                  grandeurs=("F",),          # grandeurs tracées (clés de GRANDEURS)
@@ -128,6 +132,10 @@ class Deformation:
         inconnues += [c for c in composantes if c not in self.COMPOSANTES]
         if inconnues:
             raise ValueError(f"Grandeurs / composantes inconnues : {inconnues}")
+        if epaisseur_initiale is not None and not float(epaisseur_initiale) > 0:
+            raise ValueError("epaisseur_initiale : épaisseur h0 > 0 attendue (mm)")
+        if "h" in grandeurs and epaisseur_initiale is None:
+            raise ValueError("Grandeur h (épaisseur) : donner epaisseur_initiale (h0, mm)")
         self.dossier_essai = dossier_essai or Detect3D.chemin_par_defaut(time.strftime("%Y_%m_%d"))
         if source is None:
             dispo = self.sources_disponibles()
@@ -142,6 +150,7 @@ class Deformation:
         self.rayon_masque = rayon_masque
         self.inverser_z = inverser_z
         self.exclusions_manuelles = exclusions_manuelles
+        self.epaisseur_initiale = None if epaisseur_initiale is None else float(epaisseur_initiale)
         self.images = tuple(images)
         self.grandeurs = tuple(grandeurs)
         self.composantes = tuple(composantes)
@@ -386,6 +395,9 @@ class Deformation:
             "K2": K2,
             "K3": K3,
         }
+        if self.epaisseur_initiale is not None:
+            # incompressibilité : λ1 λ2 λ3 = 1 et J = λ1 λ2, donc h / h0 = λ3 = 1 / J
+            champs["h"] = self.epaisseur_initiale / J
         for v in champs.values():
             v[invalide] = np.nan
         champs["masque"] = ~invalide

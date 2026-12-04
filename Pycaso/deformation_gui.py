@@ -181,8 +181,8 @@ class DeformationGUI:
         self.result = None
         self.root = tk.Tk()
         self.root.title("Champs de déformation")
-        self.root.resizable(False, False)
         Style.appliquer(self.root)
+        self.corps = Style.zone_defilante(self.root)    # page avec barre de défilement verticale
         self._creer_variables(Deformation())       # valeurs par défaut de la classe
         self._construire()
         self.v["dossier_essai"].trace_add("write", self._maj_sources)
@@ -190,6 +190,7 @@ class DeformationGUI:
         self._maj_sources()
         self._maj_calcul()
         self._maj_carte()
+        self._maj_epaisseur()
 
     def ask(self):
         """Affiche la fenêtre ; renvoie un Deformation rempli, ou None si annulé."""
@@ -223,10 +224,12 @@ class DeformationGUI:
                          ("bins_k2", d.bins_k2), ("bins_k3", d.bins_k3)):
             self.v[cle] = tk.StringVar(value=str(val))
         self.v_grandeurs = {g: tk.BooleanVar(value=g in d.grandeurs) for g in Deformation.GRANDEURS}
+        self.v["epaisseur_initiale"] = tk.StringVar(
+            value="" if d.epaisseur_initiale is None else f"{d.epaisseur_initiale:g}")
         self.v_composantes = {c: tk.BooleanVar(value=c in d.composantes) for c in Deformation.COMPOSANTES}
 
     def _bloc(self, titre, ligne):
-        f = ttk.LabelFrame(self.root, text=titre)
+        f = ttk.LabelFrame(self.corps, text=titre)
         f.grid(row=ligne, column=0, sticky="ew", **self.PAD)
         f.columnconfigure(2, weight=1)
         return f
@@ -317,8 +320,20 @@ class DeformationGUI:
         lg.grid(row=1, column=1, columnspan=2, sticky="w", **pad)
         ligne_g, col_g = 0, 0
         for g, (titre, _) in Deformation.GRANDEURS.items():
-            if g == "I1" and col_g:                  # retour à la ligne avant les invariants
+            if g in ("I1", "h") and col_g:           # retour à la ligne avant les invariants et l'épaisseur
                 ligne_g, col_g = ligne_g + 1, 0
+            if g == "h":                             # épaisseur : case + saisie de h0 sur sa propre ligne
+                le = ttk.Frame(lg)
+                le.grid(row=ligne_g, column=0, columnspan=2, sticky="w", pady=1)
+                ttk.Checkbutton(le, text=f"{g}  –  {titre}", variable=self.v_grandeurs[g],
+                                command=self._maj_epaisseur).grid(row=0, column=0, sticky="w")
+                ttk.Label(le, text="h0").grid(row=0, column=1, padx=(16, 4))
+                self.e_epaisseur = ttk.Entry(le, textvariable=self.v["epaisseur_initiale"], width=8)
+                self.e_epaisseur.grid(row=0, column=2)
+                ttk.Label(le, text="mm, épaisseur à l'image 0 (état plat si source corrigée, "
+                                   "sinon état serré)", foreground=_GRIS).grid(row=0, column=3, padx=(8, 0))
+                ligne_g, col_g = ligne_g + 1, 0
+                continue
             ttk.Checkbutton(lg, text=f"{g}  –  {titre}", variable=self.v_grandeurs[g]).grid(
                 row=ligne_g, column=col_g, sticky="w", padx=(0, 16), pady=1)
             col_g += 1
@@ -377,7 +392,7 @@ class DeformationGUI:
                   foreground=_GRIS).grid(row=0, column=4, padx=(10, 0))
 
         # --- Boutons ---
-        fb = ttk.Frame(self.root)
+        fb = ttk.Frame(self.corps)
         fb.grid(row=4, column=0, sticky="e", **pad)
         ttk.Button(fb, text="Annuler", command=self.root.destroy).grid(row=0, column=0, **pad)
         ttk.Button(fb, text="Lancer", command=self._on_ok).grid(row=0, column=1, **pad)
@@ -447,6 +462,10 @@ class DeformationGUI:
         for e in self.e_carte:
             e.configure(state=etat)
 
+    def _maj_epaisseur(self, *_):
+        """La saisie de h0 n'est active que si l'épaisseur est cochée."""
+        self.e_epaisseur.configure(state="normal" if self.v_grandeurs["h"].get() else "disabled")
+
     def _choisir_images(self):
         infos = self._courant().infos()
         if infos is None:
@@ -506,6 +525,10 @@ class DeformationGUI:
             images = ()
             erreurs.append("Images : entiers ou plages a:b séparés par des virgules (ex. 0, 10:20, -1)")
         grandeurs = tuple(g for g, v in self.v_grandeurs.items() if v.get())
+        epaisseur = None
+        if "h" in grandeurs:
+            epaisseur = self._nombre("epaisseur_initiale", "Épaisseur initiale h0", erreurs, float, 0,
+                                     strict=True, defaut=None)
         composantes = tuple(c for c, v in self.v_composantes.items() if v.get())
         if any(Deformation.GRANDEURS[g][1] == "tenseur" for g in grandeurs) and not composantes:
             erreurs.append("Composantes : en cocher au moins une pour tracer un tenseur")
@@ -534,6 +557,7 @@ class DeformationGUI:
                                   lissage=lissage, voisins=voisins,
                                   masque=self.v["masque"].get(), rayon_masque=rayon,
                                   reference_deplacement=ref,
+                                  epaisseur_initiale=epaisseur,
                                   inverser_z=self.SENS[self.v["sens_z"].get()],
                                   images=images, grandeurs=grandeurs, composantes=composantes,
                                   colormap=colormap,
