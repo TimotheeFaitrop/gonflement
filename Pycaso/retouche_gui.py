@@ -72,8 +72,8 @@ class SelectionGUI:
         self.result = None
         self.root = tk.Tk()
         self.root.title("Exclusion manuelle de taches")
-        self.root.resizable(False, False)
         Style.appliquer(self.root)
+        self.corps = Style.zone_defilante(self.root)    # page défilante
         self.v = {
             "dossier_essai": tk.StringVar(value=_essai_recent(Detect3D.DOSSIER_PARCOURIR, Detect3D().dossier_essai)),
             "source": tk.StringVar(),
@@ -103,7 +103,7 @@ class SelectionGUI:
 
     def _construire(self):
         pad = self.PAD
-        f = ttk.LabelFrame(self.root, text="Reconstruction")
+        f = ttk.LabelFrame(self.corps, text="Reconstruction")
         f.grid(row=0, column=0, sticky="ew", **pad)
         ttk.Label(f, text="Dossier de l'essai").grid(row=1, column=0, sticky="w", **pad)
         l = ttk.Frame(f)
@@ -115,7 +115,7 @@ class SelectionGUI:
         self.lbl_exclues = ttk.Label(f, wraplength=600, justify="left")
         self.lbl_exclues.grid(row=3, column=0, columnspan=3, sticky="w", **pad)
 
-        f = ttk.LabelFrame(self.root, text="Affichage (modifiable ensuite dans la fenêtre)")
+        f = ttk.LabelFrame(self.corps, text="Affichage (modifiable ensuite dans la fenêtre)")
         f.grid(row=1, column=0, sticky="ew", **pad)
         self._ligne(f, 0, "Image affichée au départ", ttk.Entry(f, textvariable=self.v["image"], width=10),
                     "-1 = dernière (curseur ou flèches du clavier ensuite)")
@@ -131,7 +131,7 @@ class SelectionGUI:
             "(la désactiver pour sélectionner). Clavier : flèches gauche/droite = image, u = annuler, e = enregistrer.")
         ).grid(row=5, column=0, columnspan=3, sticky="w", **pad)
 
-        fb = ttk.Frame(self.root)
+        fb = ttk.Frame(self.corps)
         fb.grid(row=2, column=0, sticky="e", **pad)
         ttk.Button(fb, text="Annuler", command=self.root.destroy).grid(row=0, column=0, **pad)
         ttk.Button(fb, text="Ouvrir", command=self._on_ok).grid(row=0, column=1, **pad)

@@ -85,14 +85,19 @@ class Style:
               arrowcolor=[("disabled", cls.INACTIF)])
         return s
 
+    HAUTEUR_INITIALE = 0.6               # hauteur initiale des pages : au plus 60 % de l'écran
+
     @classmethod
-    def zone_defilante(cls, root, marge_ecran=120):
+    def zone_defilante(cls, root, fraction_ecran=None, fond=None):
         """Cadre à barre de défilement verticale occupant root : y placer le contenu de la fenêtre.
 
-        La fenêtre prend la hauteur de son contenu, sans dépasser l'écran (moins marge_ecran) ;
-        au-delà, la barre et la molette font défiler la page. Renvoie le cadre intérieur.
+        La barre est toujours affichée. La fenêtre s'ouvre à la hauteur de son contenu, sans dépasser
+        fraction_ecran de la hauteur de l'écran (HAUTEUR_INITIALE par défaut) ; la barre et la molette
+        font défiler le reste. La fenêtre peut ensuite être agrandie à la main, jusqu'à la hauteur
+        du contenu. Renvoie le cadre intérieur.
         """
-        canvas = tk.Canvas(root, highlightthickness=0, background=cls.FOND)
+        fraction_ecran = cls.HAUTEUR_INITIALE if fraction_ecran is None else fraction_ecran
+        canvas = tk.Canvas(root, highlightthickness=0, background=fond or cls.FOND)
         barre = ttk.Scrollbar(root, orient="vertical", command=canvas.yview)
         corps = ttk.Frame(canvas)
         fenetre = canvas.create_window((0, 0), window=corps, anchor="nw")
@@ -104,7 +109,7 @@ class Style:
 
         def ajuster(_e=None):
             canvas.configure(scrollregion=canvas.bbox("all"), width=corps.winfo_reqwidth())
-            haut_max = root.winfo_screenheight() - marge_ecran
+            haut_max = max(300, int(fraction_ecran * root.winfo_screenheight()))
             canvas.configure(height=min(corps.winfo_reqheight(), haut_max))
             root.maxsize(10000, max(corps.winfo_reqheight(), 200))
 

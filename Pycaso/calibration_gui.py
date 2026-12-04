@@ -74,8 +74,8 @@ def ask_parameters(path_images=None):
     """
     root = tk.Tk()
     root.title("Calibration stéréo - Pycaso")
-    root.resizable(False, False)
     Style.appliquer(root)
+    corps = Style.zone_defilante(root)    # page défilante
     pad = Style.PAD
     result = {}
 
@@ -92,7 +92,7 @@ def ask_parameters(path_images=None):
     }
 
     # --- Images ---
-    f = ttk.LabelFrame(root, text="Images de calibration")
+    f = ttk.LabelFrame(corps, text="Images de calibration")
     f.grid(row=0, column=0, sticky="ew", **pad)
     ttk.Label(f, text="Dossier des images").grid(row=0, column=0, sticky="w", **pad)
     ttk.Entry(f, textvariable=v["path_images"], width=60).grid(row=0, column=1, sticky="w", **pad)
@@ -105,7 +105,7 @@ def ask_parameters(path_images=None):
     out_label.grid(row=2, column=1, columnspan=2, sticky="w", **pad)
 
     # --- Méthode ---
-    f = ttk.LabelFrame(root, text="Méthode")
+    f = ttk.LabelFrame(corps, text="Méthode")
     f.grid(row=1, column=0, sticky="ew", **pad)
     ttk.Label(f, text="Méthode").grid(row=0, column=0, sticky="w", **pad)
     cb_method = ttk.Combobox(f, textvariable=v["method"], state="readonly",
@@ -131,7 +131,7 @@ def ask_parameters(path_images=None):
     cb_method.bind("<<ComboboxSelected>>", on_method_change)
 
     # --- Plans z ---
-    f = ttk.LabelFrame(root, text="Plans z (mm)")
+    f = ttk.LabelFrame(corps, text="Plans z (mm)")
     f.grid(row=2, column=0, sticky="ew", **pad)
     f.columnconfigure(1, weight=1)
     lz = ttk.Frame(f)
@@ -226,7 +226,7 @@ def ask_parameters(path_images=None):
     update_path()
 
     # --- Options ---
-    f = ttk.LabelFrame(root, text="Options")
+    f = ttk.LabelFrame(corps, text="Options")
     f.grid(row=3, column=0, sticky="ew", **pad)
     ttk.Checkbutton(f, text="Déplacer les metadata.csv vers le dossier parent",
                     variable=v["move_metadata"]).grid(row=1, column=0, sticky="w", **pad)
@@ -260,11 +260,11 @@ def ask_parameters(path_images=None):
         root.destroy()
 
     # rappel de la mire utilisée (fixée dans calibration_class.py, non modifiable ici)
-    ttk.Label(root, foreground=Style.GRIS,
+    ttk.Label(corps, foreground=Style.GRIS,
               text=f"Mire ChArUco : {Calibration.NCX} × {Calibration.NCY} carrés "
                    f"de {Calibration.SQR} mm").grid(row=4, column=0, sticky="w", **pad)
 
-    fb = ttk.Frame(root)
+    fb = ttk.Frame(corps)
     fb.grid(row=5, column=0, sticky="e", **pad)
     ttk.Button(fb, text="Annuler", command=root.destroy).grid(row=0, column=0, **pad)
     ttk.Button(fb, text="Lancer la calibration", command=on_ok).grid(row=0, column=1, **pad)

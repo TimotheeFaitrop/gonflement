@@ -86,8 +86,8 @@ class DetectionSpotsGUI:
         self.root = tk.Tk()
         self.root.title("Détection des taches - coordonnées 2D")
         self.root.configure(background=FOND)
-        self.root.resizable(False, False)
         self._setup_style()
+        self.page = Style.zone_defilante(self.root, fond=FOND)    # page défilante
         self._creer_variables(DetectionSpots())   # valeurs par défaut de la classe
         self._construire()
         for k in ("dossier_mesure", "l_pform"):
@@ -200,7 +200,7 @@ class DetectionSpotsGUI:
 
     def _construire(self):
         # --- en-tête ---
-        entete = tk.Frame(self.root, background=ENTETE)
+        entete = tk.Frame(self.page, background=ENTETE)
         entete.grid(row=0, column=0, sticky="ew")
         ttk.Label(entete, text="Détection et appariement des taches",
                   style="Entete.TLabel").pack(anchor="w", padx=24, pady=(16, 0))
@@ -208,7 +208,7 @@ class DetectionSpotsGUI:
                                "enregistrement de Lp_final.npy",
                   style="SousTitre.TLabel").pack(anchor="w", padx=24, pady=(2, 16))
 
-        corps = ttk.Frame(self.root, style="Fond.TFrame", padding=(12, 8, 12, 0))
+        corps = ttk.Frame(self.page, style="Fond.TFrame", padding=(12, 8, 12, 0))
         corps.grid(row=1, column=0, sticky="nsew")
         corps.columnconfigure(0, weight=1, uniform="col")
         corps.columnconfigure(1, weight=1, uniform="col")
@@ -300,7 +300,7 @@ class DetectionSpotsGUI:
                   ).pack(anchor="w", padx=12, pady=10)
 
         # --- pied : boutons ---
-        pied = ttk.Frame(self.root, style="Fond.TFrame", padding=(20, 4, 20, 16))
+        pied = ttk.Frame(self.page, style="Fond.TFrame", padding=(20, 4, 20, 16))
         pied.grid(row=2, column=0, sticky="ew")
         ttk.Label(pied, text="Entrée : lancer   ·   Échap : annuler", background=FOND,
                   foreground=DISCRET, font=self.polices["petit"]).pack(side="left")

@@ -178,8 +178,8 @@ class Detect3DGUI:
         self.dossier_calib = dossier_calib
         self.root = tk.Tk()
         self.root.title("Reconstruction 3D des taches")
-        self.root.resizable(False, False)
         Style.appliquer(self.root)
+        self.corps = Style.zone_defilante(self.root)    # page défilante
         self._creer_variables(Detect3D())       # valeurs par défaut de la classe
         self._construire()
         for k in ("dossier_essai", "degre"):
@@ -218,7 +218,7 @@ class Detect3DGUI:
             self.v[nom] = tk.BooleanVar(value=bool(getattr(defaut, nom)))
 
     def _bloc(self, titre, ligne):
-        f = ttk.LabelFrame(self.root, text=titre)
+        f = ttk.LabelFrame(self.corps, text=titre)
         f.grid(row=ligne, column=0, sticky="ew", **self.PAD)
         f.columnconfigure(2, weight=1)
         return f
@@ -323,7 +323,7 @@ class Detect3DGUI:
         self.lbl_gif.grid(row=4, column=1, columnspan=2, sticky="w", **pad)
 
         # --- Boutons ---
-        fb = ttk.Frame(self.root)
+        fb = ttk.Frame(self.corps)
         fb.grid(row=4, column=0, sticky="e", **pad)
         ttk.Button(fb, text="Annuler", command=self.root.destroy).grid(row=0, column=0, **pad)
         ttk.Button(fb, text="Lancer", command=self._on_ok).grid(row=0, column=1, **pad)

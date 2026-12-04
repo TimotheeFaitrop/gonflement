@@ -68,8 +68,8 @@ class ChaineGUI:
         self.result = None
         self.root = tk.Tk()
         self.root.title("Post-traitement complet")
-        self.root.resizable(False, False)
         Style.appliquer(self.root)
+        self.corps = Style.zone_defilante(self.root)    # page défilante
         if not calib:
             from Pycaso.calibration_gui import _calib_recente
             calib = _calib_recente()
@@ -92,7 +92,7 @@ class ChaineGUI:
 
     def _construire(self, bilan):
         pad = Style.PAD
-        f = ttk.LabelFrame(self.root, text="Dossiers")
+        f = ttk.LabelFrame(self.corps, text="Dossiers")
         f.grid(row=0, column=0, sticky="ew", **pad)
         self.lbl = {}
         for r, (cle, lib, titre) in enumerate((("calib", "Images de calibration", "Dossier des images de calibration"),
@@ -104,7 +104,7 @@ class ChaineGUI:
             self.lbl[cle] = ttk.Label(f, wraplength=760, justify="left")
             self.lbl[cle].grid(row=2 * r + 1, column=1, columnspan=2, sticky="w", padx=6)
 
-        f = ttk.LabelFrame(self.root, text="Étapes à exécuter (cochées d'après ce qui est déjà fait)")
+        f = ttk.LabelFrame(self.corps, text="Étapes à exécuter (cochées d'après ce qui est déjà fait)")
         f.grid(row=1, column=0, sticky="ew", **pad)
         self.cases, self.etats = {}, {}
         for i, nom in ETAPES.items():
@@ -115,20 +115,20 @@ class ChaineGUI:
         ttk.Label(f, foreground=Style.GRIS, text="5 tourne en boucle avec la revue des figures de 4 tant que vous "
                   "voulez retirer des taches.").grid(row=9, column=0, columnspan=2, sticky="w", **pad)
 
-        f = ttk.LabelFrame(self.root, text="Options")
+        f = ttk.LabelFrame(self.corps, text="Options")
         f.grid(row=2, column=0, sticky="ew", **pad)
         ttk.Checkbutton(f, text="Ouvrir la fenêtre de réglages de chaque étape, chemins déjà remplis "
                                 "(sinon : valeurs par défaut des classes)",
                         variable=self.v["regler"]).grid(row=0, column=0, sticky="w", **pad)
 
         if bilan:
-            f = ttk.LabelFrame(self.root, text="Dernier passage")
+            f = ttk.LabelFrame(self.corps, text="Dernier passage")
             f.grid(row=3, column=0, sticky="ew", **pad)
             for k, (i, texte, couleur) in enumerate(bilan):
                 ttk.Label(f, text=f"{i}. {ETAPES[i]} : {texte}", foreground=couleur, wraplength=760,
                           justify="left").grid(row=k, column=0, sticky="w", padx=6, pady=1)
 
-        fb = ttk.Frame(self.root)
+        fb = ttk.Frame(self.corps)
         fb.grid(row=4, column=0, sticky="e", **pad)
         ttk.Button(fb, text="Quitter", command=self.root.destroy).grid(row=0, column=0, **pad)
         ttk.Button(fb, text="Lancer les étapes cochées", command=self._on_ok).grid(row=0, column=1, **pad)

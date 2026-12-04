@@ -179,8 +179,8 @@ class AnisotropieGUI:
         self.result = None
         self.root = tk.Tk()
         self.root.title("Anisotropie du gonflement")
-        self.root.resizable(False, False)
         Style.appliquer(self.root)
+        self.corps = Style.zone_defilante(self.root)    # page défilante
         self._creer_variables(Anisotropie())       # valeurs par défaut de la classe
         self._construire()
         self.v["dossier_essai"].trace_add("write", self._maj_sources)
@@ -225,7 +225,7 @@ class AnisotropieGUI:
             self.v[nom] = tk.BooleanVar(value=bool(getattr(a, nom)))
 
     def _bloc(self, titre, ligne):
-        f = ttk.LabelFrame(self.root, text=titre)
+        f = ttk.LabelFrame(self.corps, text=titre)
         f.grid(row=ligne, column=0, sticky="ew", **self.PAD)
         f.columnconfigure(2, weight=1)
         return f
@@ -336,7 +336,7 @@ class AnisotropieGUI:
                                                                      sticky="w", **pad)
 
         # --- Boutons ---
-        fb = ttk.Frame(self.root)
+        fb = ttk.Frame(self.corps)
         fb.grid(row=4, column=0, sticky="e", **pad)
         ttk.Button(fb, text="Annuler", command=self.root.destroy).grid(row=0, column=0, **pad)
         ttk.Button(fb, text="Lancer", command=self._on_ok).grid(row=0, column=1, **pad)

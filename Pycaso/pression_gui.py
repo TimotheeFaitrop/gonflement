@@ -81,8 +81,8 @@ class PressionGUI:
         self.result = None
         self.root = tk.Tk()
         self.root.title("Pression en fonction de Uz max")
-        self.root.resizable(False, False)
         Style.appliquer(self.root)
+        self.corps = Style.zone_defilante(self.root)    # page défilante
         p = PressionUz(source="-")                     # valeurs par défaut de la classe
         p.dossier_essai = _essai_recent(Detect3D.DOSSIER_PARCOURIR, p.dossier_essai)
         self.v = {
@@ -125,7 +125,7 @@ class PressionGUI:
     # ----- construction -----
 
     def _bloc(self, titre, ligne):
-        f = ttk.LabelFrame(self.root, text=titre)
+        f = ttk.LabelFrame(self.corps, text=titre)
         f.grid(row=ligne, column=0, sticky="ew", **self.PAD)
         f.columnconfigure(2, weight=1)
         return f
@@ -211,7 +211,7 @@ class PressionGUI:
         for i, (nom, lib) in enumerate(self.CASES):
             ttk.Checkbutton(f, text=lib, variable=self.v[nom]).grid(row=i, column=0, columnspan=3, sticky="w", **pad)
 
-        fb = ttk.Frame(self.root)
+        fb = ttk.Frame(self.corps)
         fb.grid(row=5, column=0, sticky="e", **pad)
         ttk.Button(fb, text="Annuler", command=self.root.destroy).grid(row=0, column=0, **pad)
         ttk.Button(fb, text="Lancer", command=self._on_ok).grid(row=0, column=1, **pad)

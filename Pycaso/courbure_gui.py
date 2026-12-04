@@ -20,6 +20,14 @@ from Pycaso.deformation_gui import (_AIDE_IMAGES, _COLORMAPS, _choisir_images, _
                                     _essai_recent, _lire_images, _parcourir_essai)
 from Pycaso.pression_class import temps_image
 from Pycaso.pression_selection_point import choisir_point
+
+
+def _choisir_point_titre(parent, pression, indice, titre):
+    """choisir_point avec un titre de fenêtre ; sans titre si pression_selection_point.py est ancien."""
+    try:
+        return choisir_point(parent, pression, indice, titre=titre)
+    except TypeError:
+        return choisir_point(parent, pression, indice)
 from Pycaso.reconstruction_class import Detect3D
 from Pycaso.style_gui import Style
 
@@ -384,7 +392,7 @@ class CourbureGUI:
             messagebox.showerror("Axe du dôme", "Aucune reconstruction choisie", parent=self.root)
             return
         txt = self.v["point_axe"].get().strip()
-        res = choisir_point(self.root, c._pression(), int(txt) if txt else None, titre="Choix de l'axe du dôme")
+        res = _choisir_point_titre(self.root, c._pression(), int(txt) if txt else None, "Choix de l'axe du dôme")
         if res is None:
             return
         self.coord_axe = None if res["auto"] else res

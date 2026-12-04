@@ -78,8 +78,8 @@ class CorrectionGUI:
         self.result = None
         self.root = tk.Tk()
         self.root.title("Correction par l'état plat")
-        self.root.resizable(False, False)
         Style.appliquer(self.root)
+        self.corps = Style.zone_defilante(self.root)    # page défilante
         self._creer_variables(Correction())        # valeurs par défaut de la classe
         self._construire()
         for k in ("dossier_essai", "prefixe_photo"):
@@ -111,7 +111,7 @@ class CorrectionGUI:
             self.v[nom] = tk.BooleanVar(value=bool(getattr(c, nom)))
 
     def _bloc(self, titre, ligne):
-        f = ttk.LabelFrame(self.root, text=titre)
+        f = ttk.LabelFrame(self.corps, text=titre)
         f.grid(row=ligne, column=0, sticky="ew", **self.PAD)
         f.columnconfigure(2, weight=1)
         return f
@@ -185,7 +185,7 @@ class CorrectionGUI:
         self._maj_controle()
 
         # --- Boutons ---
-        fb = ttk.Frame(self.root)
+        fb = ttk.Frame(self.corps)
         fb.grid(row=4, column=0, sticky="e", **pad)
         ttk.Button(fb, text="Annuler", command=self.root.destroy).grid(row=0, column=0, **pad)
         ttk.Button(fb, text="Lancer", command=self._on_ok).grid(row=0, column=1, **pad)
