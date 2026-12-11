@@ -38,6 +38,7 @@ from matplotlib.collections import LineCollection
 from scipy.spatial import cKDTree
 
 from Pycaso.reconstruction_class import Detect3D
+from Pycaso.fichiers import chemin_libre
 
 
 def _defauts_detection():
@@ -403,7 +404,7 @@ class Correction:
             ax_h.set_title(f"écart résiduel du recalage : médian {np.median(v['ecarts']):.2f} px "
                            f"(espacement des taches {v['espacement']:.1f} px)")
         if self.enregistrer_figures:
-            fig.savefig(self.dossier_figures / "appariement_plat_premiere_image.svg", dpi=110)
+            fig.savefig(chemin_libre(self.dossier_figures / "appariement_plat_premiere_image.svg"), dpi=110)
         if self.afficher_figures:
             plt.show()
         plt.close(fig)

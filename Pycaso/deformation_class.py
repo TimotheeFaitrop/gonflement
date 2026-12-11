@@ -48,6 +48,7 @@ from matplotlib.colors import LogNorm
 from scipy.interpolate import RBFInterpolator, Rbf, griddata
 
 from Pycaso.reconstruction_class import Detect3D
+from Pycaso.fichiers import chemin_libre
 
 
 class Deformation:
@@ -784,7 +785,7 @@ class Deformation:
             except AttributeError:
                 pass
             if self.enregistrer_figures:
-                fig.savefig(self.dossier_sortie / f"Profils_radiaux_graphe{numero}-{nb}.svg")
+                fig.savefig(chemin_libre(self.dossier_sortie / f"Profils_radiaux_graphe{numero}-{nb}.svg"))
             figures.append(fig)
         if self.afficher_figures:
             plt.show()                                   # toutes les fenêtres en même temps
@@ -795,7 +796,7 @@ class Deformation:
 
     def _finir_figure(self, fig, nom):
         if self.enregistrer_figures:
-            fig.savefig(self.dossier_sortie / nom)
+            fig.savefig(chemin_libre(self.dossier_sortie / nom))
         if self.afficher_figures:
             plt.show()
         plt.close(fig)

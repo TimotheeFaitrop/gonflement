@@ -8,6 +8,7 @@ import glob
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
+from Pycaso.fichiers import chemin_libre
 from skimage.filters import threshold_otsu, difference_of_gaussians
 from skimage.measure import label, regionprops
 from skimage.util import invert
@@ -139,5 +140,5 @@ class SuiviTaches:
                                                 edgecolor="red", linewidth=1, alpha=0.5))
         ax.set_title(titre)
         ax.set_axis_off()
-        fig.savefig(fichier, dpi=150)
+        fig.savefig(chemin_libre(fichier), dpi=150)
         plt.close(fig)

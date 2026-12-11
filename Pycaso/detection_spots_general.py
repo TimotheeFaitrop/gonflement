@@ -25,6 +25,7 @@ import matplotlib.pyplot as plt
 
 from Pycaso.detection_spots_suivi import SuiviTaches
 from Pycaso.detection_spots_appariemment import AppariementStereo
+from Pycaso.fichiers import chemin_libre
 
 
 # Fenêtre d'avertissement lancée dans un processus séparé : le calcul continue pendant
@@ -365,8 +366,6 @@ class DetectionSpots:
         d = self.dossier
         np.save(f"{d}Lp_final.npy", self.Lp)
         np.save(f"{d}mapping.npy", dict(self.paires))
-        np.save(f"{d}all_pxr_corr.npy", self.all_pxr_corr)
-        np.save(f"{d}all_pyr_corr.npy", self.all_pyr_corr)
         print(f"Lp_final.npy enregistré : {self.Lp.shape[0]} images, {self.Lp.shape[2]} points")
 
     # ===== figures =====
@@ -376,7 +375,7 @@ class DetectionSpots:
         plt.plot(nb_g, "o-", label="Caméra gauche")
         plt.plot(nb_d, "s-", label="Caméra droite")
         plt.ylim(bottom=0); plt.xlabel("Image"); plt.ylabel("Taches suivies"); plt.legend()
-        plt.savefig(f"{self.dossier}Number_points_spotted_{max(len(nb_g), len(nb_d))}_iterations.svg")
+        plt.savefig(chemin_libre(f"{self.dossier}Number_points_spotted_{max(len(nb_g), len(nb_d))}_iterations.svg"))
         plt.close()
 
     def figure_appariement(self, L, R_recale, ri, ci, ecarts, nom, unite, limite):

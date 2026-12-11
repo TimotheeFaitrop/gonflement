@@ -18,6 +18,7 @@ import numpy as np
 from matplotlib.patches import Ellipse
 
 from Pycaso.deformation_class import Deformation
+from Pycaso.fichiers import chemin_libre
 
 
 def ajuster_ellipse(x, y):
@@ -209,7 +210,7 @@ class Anisotropie:
                   + ("  (z inversé)" if res["inverse"] else ""))
             self.diagnostic(res)
             if self.enregistrer_resultats:
-                np.savetxt(self.dossier_sortie / f"ellipses_{num}.txt", t, fmt="%.6g",
+                np.savetxt(chemin_libre(self.dossier_sortie / f"ellipses_{num}.txt"), t, fmt="%.6g",
                            header=" ".join(self.COLONNES))
         if self.enregistrer_resultats:
             print(f"Résultats enregistrés dans {self.dossier_sortie} (ellipses_<n>.txt)")
@@ -311,7 +312,7 @@ class Anisotropie:
 
     def _finir_figure(self, fig, nom):
         if self.enregistrer_figures:
-            fig.savefig(self.dossier_sortie / nom)
+            fig.savefig(chemin_libre(self.dossier_sortie / nom))
         if self.afficher_figures:
             plt.show()
         plt.close(fig)

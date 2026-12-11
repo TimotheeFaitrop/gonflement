@@ -30,6 +30,7 @@ if _pycaso_dir not in sys.path:
 from Pycaso import pycaso as pcs
 from Pycaso import data_library as data
 from Pycaso.calibration_class import Calibration   # dimensions de la mire (Zernike)
+from Pycaso.fichiers import chemin_libre
 
 
 def _modele_stereocomplex(dossier):
@@ -603,7 +604,7 @@ class Detect3D:
             cbar.set_ticks([self.z_min, self.z_bleu, self.z_jaune, self.z_max])
             cbar.set_ticklabels([f"{v:g}" for v in (self.z_min, self.z_bleu, self.z_jaune, self.z_max)])
         if self.enregistrer_figures:
-            plt.savefig(self.dossier_sortie / f"Déplacement_{num}-{derniere}.svg")
+            plt.savefig(chemin_libre(self.dossier_sortie / f"Déplacement_{num}-{derniere}.svg"))
         if self.afficher_figures:
             plt.show()
         plt.close(fig)
