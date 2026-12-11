@@ -7,6 +7,10 @@ Usage depuis un script :
 Les hauteurs (z initial, z final, pas) sont lues dans hauteurs_calibration.txt, écrit par
 l'acquisition dans le dossier des images de calibration, et recopiées dans les champs dès que
 ce dossier est choisi. Elles restent modifiables à la main.
+
+Vues inclinées (StereoComplex seulement) : paires d'images de la mire tenue inclinée / tournée,
+ajoutées au calcul comme dans le module 0. Le dossier proposé est <essai>/Vues_inclinees, à côté
+du dossier des images (là où le module 0 les enregistre) ; un autre dossier peut être choisi.
 """
 
 import os
@@ -89,6 +93,8 @@ def ask_parameters(path_images=None):
         "z_step": tk.StringVar(value="2"),
         "move_metadata": tk.BooleanVar(value=False),
         "show_plot": tk.BooleanVar(value=True),
+        "use_vues": tk.BooleanVar(value=True),
+        "path_vues": tk.StringVar(value=""),
     }
 
     # --- Images ---
@@ -128,6 +134,7 @@ def ask_parameters(path_images=None):
         v["iterations"].set(it)
         lbl_pform.configure(text=LABELS_PFORM[m])
         sp_iter.configure(state="disabled" if m == "StereoComplex" else "normal")
+        update_vues()
     cb_method.bind("<<ComboboxSelected>>", on_method_change)
 
     # --- Plans z ---
@@ -223,11 +230,90 @@ def ask_parameters(path_images=None):
         v[key].trace_add("write", update_preview)
     ttk.Button(f, text="Relire le fichier", command=lambda: (lire_fichier(force=True), update_preview())).grid(
         row=0, column=1, sticky="e", **pad)
+
+    # --- Vues inclinées (StereoComplex) ---
+    f = ttk.LabelFrame(corps, text="Vues inclinées de la mire (StereoComplex)")
+    f.grid(row=3, column=0, sticky="ew", **pad)
+    ttk.Label(f, foreground=Style.GRIS, wraplength=640, justify="left",
+              text="Des plans tous parallèles (plateau en Z) contraignent mal la focale et la profondeur. "
+                   "Les vues où la mire est inclinée / tournée (prises avec le module 0, bouton "
+                   "« Prendre une vue inclinée ») servent à l'ajustement du modèle ; le repère et les "
+                   "écarts en mm restent calculés sur les plans z.").grid(
+        row=0, column=0, columnspan=3, sticky="w", **pad)
+    ck_vues = ttk.Checkbutton(f, text="Utiliser les vues inclinées dans le calcul StereoComplex",
+                              variable=v["use_vues"])
+    ck_vues.grid(row=1, column=0, columnspan=3, sticky="w", **pad)
+    ttk.Label(f, text="Dossier des vues").grid(row=2, column=0, sticky="w", **pad)
+    en_vues = ttk.Entry(f, textvariable=v["path_vues"], width=60)
+    en_vues.grid(row=2, column=1, sticky="w", **pad)
+    bt_vues = ttk.Button(f, text="…", width=3, command=lambda: _browse(
+        root, v["path_vues"], "Dossier des vues inclinées (contient video_extenso_left / _right)"))
+    bt_vues.grid(row=2, column=2, **pad)
+    lbl_vues = ttk.Label(f, wraplength=640, justify="left")
+    lbl_vues.grid(row=3, column=0, columnspan=3, sticky="w", **pad)
+    etat["vues_auto"] = ""          # dernier dossier proposé automatiquement
+
+    def vues_actives():
+        return v["method"].get() == "StereoComplex" and v["use_vues"].get()
+
+    def update_vues(*_):
+        """État de la section et nombre de vues inclinées trouvées."""
+        sc = v["method"].get() == "StereoComplex"
+        ck_vues.configure(state="normal" if sc else "disabled")
+        etat_champ = "normal" if vues_actives() else "disabled"
+        en_vues.configure(state=etat_champ)
+        bt_vues.configure(state=etat_champ)
+        if not sc:
+            lbl_vues.configure(text="Non utilisées : Lagrange / Soloff / Zernike ne prennent que les plans z",
+                               foreground=Style.GRIS)
+            return
+        if not v["use_vues"].get():
+            lbl_vues.configure(text="Non utilisées (case décochée) : calcul sur les seuls plans z",
+                               foreground=Style.GRIS)
+            return
+        d = v["path_vues"].get().strip()
+        if not d or not Path(d).is_dir():
+            lbl_vues.configure(text="⚠ dossier introuvable : calcul sur les seuls plans z "
+                                    "(décocher la case ou choisir un autre dossier)",
+                               foreground=Style.ORANGE)
+            return
+        paires, seules = Calibration.paires_vues_inclinees(d, *SOUS_DOSSIERS_CAMERAS)
+        texte = f"✔ {len(paires)} vue(s) inclinée(s) (paires gauche / droite)"
+        couleur = Style.VERT if paires else Style.ORANGE
+        if not paires:
+            texte = "⚠ aucune vue inclinée (paire gauche / droite de même nom) dans ce dossier"
+        elif len(paires) < 10:
+            texte += " : 10 à 20 vues conseillées"
+            couleur = Style.ORANGE
+        if seules:
+            texte += f"\n⚠ {seules} image(s) sans partenaire de l'autre caméra (ignorée(s))"
+            couleur = Style.ORANGE
+        lbl_vues.configure(text=texte, foreground=couleur)
+
+    def proposer_vues(*_):
+        """Dossier par défaut <essai>/Vues_inclinees, sauf si l'utilisateur en a choisi un autre."""
+        p = v["path_images"].get().strip()
+        if not p:
+            return
+        actuel = v["path_vues"].get().strip()
+        if actuel and actuel != etat["vues_auto"]:
+            return                                   # choisi à la main : on n'y touche pas
+        propose = Calibration.vues_inclinees_for(p)
+        # même forme que le dossier des images : absolu si celui-ci l'est, relatif sinon
+        propose = str(propose) if os.path.isabs(os.path.expanduser(p)) else os.path.relpath(propose)
+        etat["vues_auto"] = propose
+        v["path_vues"].set(propose)
+
+    v["path_images"].trace_add("write", proposer_vues)
+    v["path_vues"].trace_add("write", update_vues)
+    v["use_vues"].trace_add("write", update_vues)
+    proposer_vues()
     update_path()
+    update_vues()
 
     # --- Options ---
     f = ttk.LabelFrame(corps, text="Options")
-    f.grid(row=3, column=0, sticky="ew", **pad)
+    f.grid(row=4, column=0, sticky="ew", **pad)
     ttk.Checkbutton(f, text="Déplacer les metadata.csv vers le dossier parent",
                     variable=v["move_metadata"]).grid(row=1, column=0, sticky="w", **pad)
     ttk.Checkbutton(f, text="Afficher le nuage 3D à la fin",
@@ -243,8 +329,16 @@ def ask_parameters(path_images=None):
             messagebox.showerror("Erreur", f"Champ numérique invalide :\n{err}", parent=root)
             return
         path = v["path_images"].get().strip()
+        vues = v["path_vues"].get().strip() if vues_actives() else None
+        if vues and not Path(vues).is_dir():
+            if not messagebox.askyesno(
+                    "Vues inclinées", f"Dossier des vues inclinées introuvable :\n{vues}\n\n"
+                                      "Lancer le calcul sur les seuls plans z ?", parent=root):
+                return
+            vues = None
         # fichiers nécessaires : vérifiés ici, avant de fermer la fenêtre (pas après le lancement)
-        erreurs, avertissements = Calibration(path or ".", z_list).verifier(v["method"].get(), pform)
+        erreurs, avertissements = Calibration(path or ".", z_list, vues_inclinees=vues).verifier(
+            v["method"].get(), pform)
         if not path:
             erreurs.insert(0, "Dossier des images : à renseigner")
         if erreurs:
@@ -256,16 +350,16 @@ def ask_parameters(path_images=None):
         lu = etat["lu"]
         result.update(path_images=path, method=v["method"].get(), pform=pform, iterations=iterations,
                       z_list=z_list, move_metadata=v["move_metadata"].get(), show_plot=v["show_plot"].get(),
-                      date=lu["date"] if lu else None)
+                      date=lu["date"] if lu else None, vues_inclinees=vues)
         root.destroy()
 
     # rappel de la mire utilisée (fixée dans calibration_class.py, non modifiable ici)
     ttk.Label(corps, foreground=Style.GRIS,
               text=f"Mire ChArUco : {Calibration.NCX} × {Calibration.NCY} carrés "
-                   f"de {Calibration.SQR} mm").grid(row=4, column=0, sticky="w", **pad)
+                   f"de {Calibration.SQR} mm").grid(row=5, column=0, sticky="w", **pad)
 
     fb = ttk.Frame(corps)
-    fb.grid(row=5, column=0, sticky="e", **pad)
+    fb.grid(row=6, column=0, sticky="e", **pad)
     ttk.Button(fb, text="Annuler", command=root.destroy).grid(row=0, column=0, **pad)
     ttk.Button(fb, text="Lancer la calibration", command=on_ok).grid(row=0, column=1, **pad)
     root.bind("<Return>", lambda _e: on_ok())
@@ -275,10 +369,10 @@ def ask_parameters(path_images=None):
     return result or None
 
 
-def _browse(parent, var):
+def _browse(parent, var, titre="Dossier des images de calibration"):
     """Explorateur commençant dans le dossier saisi, sinon dans DOSSIER_PARCOURIR."""
     d = filedialog.askdirectory(initialdir=_dossier_depart(DOSSIER_PARCOURIR, var.get().strip()),
-                                parent=parent, title="Dossier des images de calibration")
+                                parent=parent, title=titre)
     if d:
         rel = os.path.relpath(d)
         var.set(d if rel.startswith("..") else rel)

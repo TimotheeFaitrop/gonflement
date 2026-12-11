@@ -54,6 +54,7 @@ class Calibration:
     SQR = 7.5     # taille d'un carré, en mm
 
     RESULTS_FOLDER = "results_calib"   # créé à côté du dossier des images
+    DOSSIER_VUES_INCLINEES = "Vues_inclinees"   # à côté du dossier des images (comme le module 0)
 
     FICHIER_HAUTEURS = "hauteurs_calibration.txt"    # écrit par l'acquisition, dans path_images
 
@@ -61,7 +62,8 @@ class Calibration:
                  left_subfolder="video_extenso_left",
                  right_subfolder="video_extenso_right",
                  show_plot=True,
-                 date=None):                # pour les titres ; None = celle de hauteurs_calibration.txt
+                 date=None,                 # pour les titres ; None = celle de hauteurs_calibration.txt
+                 vues_inclinees=None):      # dossier des vues inclinées (StereoComplex), None = aucune
         self.path_images = Path(path_images)
         self.z_list = np.asarray(z_list)
         if date is None:
@@ -70,6 +72,7 @@ class Calibration:
         self.left_subfolder = left_subfolder
         self.right_subfolder = right_subfolder
         self.show_plot = show_plot
+        self.vues_inclinees = Path(vues_inclinees) if vues_inclinees else None
 
     @staticmethod
     def results_dir_for(path_images):
@@ -79,6 +82,24 @@ class Calibration:
         """
         return Path(path_images).resolve().parent / Calibration.RESULTS_FOLDER
 
+    @staticmethod
+    def vues_inclinees_for(path_images):
+        """Dossier des vues inclinées proposé par défaut : .../calib -> .../Vues_inclinees
+        (même emplacement que celui où le module 0 enregistre les vues)."""
+        return Path(path_images).resolve().parent / Calibration.DOSSIER_VUES_INCLINEES
+
+    @classmethod
+    def paires_vues_inclinees(cls, dossier, left_subfolder="video_extenso_left",
+                              right_subfolder="video_extenso_right"):
+        """Noms des vues inclinées présentes à gauche ET à droite (appariées par nom de fichier,
+        comme stereo_complex.paires_inclinees), et nombre d'images sans partenaire."""
+        if not dossier or not Path(dossier).is_dir():
+            return [], 0
+        ext = (".tif", ".tiff", ".png", ".bmp", ".jpg", ".jpeg")
+        noms = [{f.name for f in (Path(dossier) / sous).glob("*") if f.suffix.lower() in ext}
+                for sous in (left_subfolder, right_subfolder)]
+        return sorted(noms[0] & noms[1]), len(noms[0] ^ noms[1])
+
     @property
     def results_dir(self):
         return self.results_dir_for(self.path_images)
@@ -86,7 +107,7 @@ class Calibration:
     @classmethod
     def from_params(cls, params):
         """Construit l'objet à partir du dictionnaire renvoyé par l'interface."""
-        keys = ("path_images", "z_list", "show_plot", "date")
+        keys = ("path_images", "z_list", "show_plot", "date", "vues_inclinees")
         return cls(**{k: params[k] for k in keys if k in params})
 
     @staticmethod
@@ -152,6 +173,10 @@ class Calibration:
             return
         detail = (f"ordre de Zernike nmax {pform}" if method == "StereoComplex"
                   else f"degré {pform}, {iterations} itérations")
+        if method == "StereoComplex" and self.vues_inclinees:
+            n, _ = self.paires_vues_inclinees(self.vues_inclinees, self.left_subfolder,
+                                              self.right_subfolder)
+            detail += f", {len(n)} vues inclinées ({self.vues_inclinees})"
         with open(f, "a", encoding="utf-8") as fh:
             fh.write(f"Calcul {time.strftime('%Y-%m-%d %H:%M')} : {method}, {detail} "
                      f"-> {self.results_dir}\n")
@@ -188,6 +213,18 @@ class Calibration:
             nb.append(n)
         if nb and any(n != len(self.z_list) for n in nb if n):
             avertissements.append(f"{len(self.z_list)} plans pour {' / '.join(map(str, nb))} photos (gauche / droite)")
+        if self.vues_inclinees and method == "StereoComplex":
+            if not self.vues_inclinees.is_dir():
+                erreurs.append(f"Dossier des vues inclinées introuvable : {self.vues_inclinees}")
+            else:
+                paires, seules = self.paires_vues_inclinees(self.vues_inclinees, self.left_subfolder,
+                                                            self.right_subfolder)
+                if not paires:
+                    avertissements.append(f"Aucune vue inclinée (paire gauche / droite de même nom) "
+                                          f"dans {self.vues_inclinees}")
+                if seules:
+                    avertissements.append(f"{seules} vue(s) inclinée(s) sans partenaire de l'autre "
+                                          "caméra : ignorée(s)")
         return erreurs, avertissements
 
     # ----- préparation des données -----
@@ -228,12 +265,17 @@ class Calibration:
     def stereocomplex(self, nmax, iterations=None):
         """Calibration StereoComplex : modèle de rayons de la paire de caméras (résultats dans
         results_calib/SC_<nmax>/ : model.json, weights.npz, repere_mire.npz, bilan_calibration.json).
+        Les vues inclinées (self.vues_inclinees) s'ajoutent aux plans z pour l'ajustement du modèle.
         iterations n'existe pas pour cette méthode. Retourne le bilan (dictionnaire)."""
         scx = _stereo_complex()
         out = self._prepare(f"SC_{nmax}")
+        if self.vues_inclinees:
+            print(f"Vues inclinées : {self.vues_inclinees}", flush=True)
+        else:
+            print("Vues inclinées : non utilisées", flush=True)
         return scx.calibrer(self.path_images, self.z_list, out, nmax=int(nmax),
                             sous_dossiers=(self.left_subfolder, self.right_subfolder),
-                            afficher=self.show_plot)
+                            afficher=self.show_plot, vues_inclinees=self.vues_inclinees)
 
     def lagrange(self, l_pform, iterations=10):
         """Retourne les constantes de Lagrange (et les sauve en .npy)."""
