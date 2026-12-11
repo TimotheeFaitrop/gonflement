@@ -213,6 +213,7 @@ class DeformationGUI:
     PAD = _PAD
     INCERTITUDES = {"écart-type selon θ (moyenne ± σ)": "ecart-type", "min - max selon θ": "min-max",
                     "aucune": "aucune"}
+    ABSCISSES = {"r (mm)": "rayon", "angle φ (°)": "angle"}   # abscisse de chaque graphe de profils
     coord_axe = None                   # {"indice", "x", "y", "auto"} de la tache choisie à la main, sinon None
 
     def __init__(self):
@@ -463,12 +464,16 @@ class DeformationGUI:
         la.grid(row=3, column=0, columnspan=3, sticky="w", **pad)
         ttk.Label(la, text="Anneaux").grid(row=0, column=0, padx=(0, 4))
         ttk.Entry(la, textvariable=self.v["profil_anneaux"], width=6).grid(row=0, column=1)
-        ttk.Label(la, text="de r = 0 au rayon de l'échantillon").grid(row=0, column=2, padx=(4, 16))
+        ttk.Label(la, text="entre le centre et le bord").grid(row=0, column=2, padx=(4, 16))
         ttk.Label(la, text="Incertitude").grid(row=0, column=3, padx=(0, 4))
         cb = ttk.Combobox(la, textvariable=self.v["profil_incertitude"], state="readonly",
                           values=list(self.INCERTITUDES), width=30)
         cb.grid(row=0, column=4)
         _menu_vers_le_haut(cb)
+        ttk.Label(la, text="Abscisse (par graphe) : r = distance au centre dans la configuration initiale ; "
+                           "φ = angle depuis la verticale, vu du centre du plan initial (dôme reconstruit à "
+                           "chaque image)", foreground=_GRIS, wraplength=760, justify="left").grid(
+            row=1, column=0, columnspan=5, sticky="w", pady=(4, 0))
         ttk.Label(f, text="Centre").grid(row=4, column=0, sticky="w", **pad)
         lc = ttk.Frame(f)
         lc.grid(row=4, column=1, columnspan=2, sticky="w", **pad)
@@ -564,15 +569,20 @@ class DeformationGUI:
 
     # ----- profils radiaux -----
 
-    def _ajouter_profil(self, grandeur="U", composante="z", images="-1", graphe=None, nouveau_graphe=False):
+    def _ajouter_profil(self, grandeur="U", composante="z", images="-1", graphe=None, nouveau_graphe=False,
+                        abscisse=None):
         """Nouvelle ligne de courbe ; par défaut dans le même graphe que la ligne précédente."""
         numeros = [self._numero_graphe(l) for l in self.lignes_profil]
         numeros = [n for n in numeros if n is not None]
         if graphe is None:
             graphe = (max(numeros, default=0) + 1) if nouveau_graphe or not numeros else numeros[-1]
+        if abscisse is None:                       # même abscisse que les autres courbes du graphe
+            abscisse = next((l["abscisse"].get() for l in self.lignes_profil if self._numero_graphe(l) == graphe),
+                            next(iter(self.ABSCISSES)))
         ligne = ttk.Frame(self.cadre_profils)
         item = {"cadre": ligne, "graphe": tk.StringVar(value=str(graphe)), "grandeur": tk.StringVar(value=grandeur),
-                "composante": tk.StringVar(value=composante), "images": tk.StringVar(value=images)}
+                "composante": tk.StringVar(value=composante), "images": tk.StringVar(value=images),
+                "abscisse": tk.StringVar(value=abscisse)}
         ttk.Label(ligne, text="graphe").grid(row=0, column=0, padx=(0, 4))
         ttk.Spinbox(ligne, textvariable=item["graphe"], from_=1, to=99, width=3).grid(row=0, column=1)
         cbg = ttk.Combobox(ligne, textvariable=item["grandeur"], state="readonly",
@@ -586,12 +596,34 @@ class DeformationGUI:
         ttk.Entry(ligne, textvariable=item["images"], width=16).grid(row=0, column=5)
         ttk.Button(ligne, text="Choisir…", command=lambda: self._choisir_images_profil(item["images"])).grid(
             row=0, column=6, padx=(4, 0))
+        ttk.Label(ligne, text="abscisse").grid(row=0, column=7, padx=(10, 4))
+        cba = ttk.Combobox(ligne, textvariable=item["abscisse"], state="readonly", values=list(self.ABSCISSES),
+                           width=10)
+        cba.grid(row=0, column=8)
+        _menu_vers_le_haut(cba)
+        cba.bind("<<ComboboxSelected>>", lambda _e: self._synchroniser_abscisse(item))
+        item["graphe"].trace_add("write", lambda *_: self._adopter_abscisse(item))
         ttk.Button(ligne, text="✕", width=3, command=lambda: self._retirer_profil(item)).grid(
-            row=0, column=7, padx=(4, 0))
+            row=0, column=9, padx=(4, 0))
         cbg.bind("<<ComboboxSelected>>", lambda _e: self._maj_composantes(item))
         self.lignes_profil.append(item)
         self._maj_composantes(item)
         self._placer_profils()
+
+    def _synchroniser_abscisse(self, item):
+        """L'abscisse est commune à un graphe : la reporter sur les autres courbes du même graphe."""
+        n = self._numero_graphe(item)
+        for l in self.lignes_profil:
+            if l is not item and n is not None and self._numero_graphe(l) == n:
+                l["abscisse"].set(item["abscisse"].get())
+
+    def _adopter_abscisse(self, item):
+        """Courbe déplacée dans un graphe existant : elle prend l'abscisse de ce graphe."""
+        n = self._numero_graphe(item)
+        autre = next((l for l in self.lignes_profil if l is not item and n is not None
+                      and self._numero_graphe(l) == n), None)
+        if autre is not None:
+            item["abscisse"].set(autre["abscisse"].get())
 
     @staticmethod
     def _numero_graphe(item):
@@ -724,7 +756,7 @@ class DeformationGUI:
             erreurs.append("Images : entiers ou plages a:b séparés par des virgules (ex. 0, 10:20, -1)")
         grandeurs = tuple(g for g, v in self.v_grandeurs.items() if v.get())
         # profils radiaux : une courbe par image de chaque ligne
-        profils, images_profils = [], ()
+        profils, images_profils, abscisses = [], (), {}
         for k, item in enumerate(self.lignes_profil, start=1):
             graphe = self._numero_graphe(item)
             if graphe is None or graphe < 1:
@@ -737,8 +769,15 @@ class DeformationGUI:
             except ValueError:
                 erreurs.append(f"Profil {k} : images = entiers ou plages a:b (ex. -1 ou 5, 10:20)")
                 continue
-            profils += [(item["grandeur"].get(), item["composante"].get(), n, graphe) for n in ims]
+            abscisse = self.ABSCISSES[item["abscisse"].get()]
+            abscisses.setdefault(graphe, []).append((k, item["abscisse"].get()))
+            profils += [(item["grandeur"].get(), item["composante"].get(), n, graphe, abscisse) for n in ims]
             images_profils += tuple(ims)
+        for graphe, lignes in sorted(abscisses.items()):   # une seule abscisse par graphe, vérifiée avant de lancer
+            if len({a for _, a in lignes}) > 1:
+                erreurs.append(f"Graphe {graphe} : abscisses différentes ("
+                               + ", ".join(f"courbe {k} : {a}" for k, a in lignes)
+                               + ") ; choisir la même pour toutes les courbes du graphe")
         anneaux = self._nombre("profil_anneaux", "Profils : anneaux", erreurs, int, 2, defaut=30)
         epaisseur = None
         if "h" in grandeurs or any(p[0] == "h" for p in profils):

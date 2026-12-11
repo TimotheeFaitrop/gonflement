@@ -27,7 +27,10 @@ Profils radiaux (option profils, tracés après les cartes) :
     pour chaque courbe (grandeur, composante, image), la valeur est moyennée sur des anneaux concentriques
     autour de l'axe (tache point_axe, par défaut la plus proche du centre de la zone initiale), en fonction
     du rayon r dans la configuration initiale (de 0 au rayon de l'échantillon, le même pour toutes les
-    images). La plage d'incertitude est l'écart-type (ou le min-max) des valeurs de l'anneau, c'est-à-dire
+    images), ou (abscisse "angle", au choix pour chaque graphique) de l'angle φ sous lequel le point est vu depuis le point central
+    du plan initial, compté depuis la verticale (normale au plan des taches de l'image 0) : φ = 0 au pôle,
+    90° dans le plan initial (bord du mors). φ utilise la position actuelle de chaque point (dôme reconstruit
+    à l'image tracée) : les anneaux d'angle sont donc différents d'une image à l'autre. La plage d'incertitude est l'écart-type (ou le min-max) des valeurs de l'anneau, c'est-à-dire
     la variation selon θ. Composantes polaires disponibles : rr, θθ, rθ (tenseurs), radiale (vecteurs).
 
 Organisation des dossiers (dossier_essai = ex. Expériences/<date>/essai1) :
@@ -85,6 +88,7 @@ class Deformation:
     COMPOSANTES_POLAIRES = ("rr", "θθ", "rθ")
     COMPOSANTES_VECTEUR = ("x", "y", "z", "radiale", "norme")
     INCERTITUDES = ("ecart-type", "min-max", "aucune")
+    ABSCISSES = ("rayon", "angle")
 
     VIGNETTES_PAR_LIGNE = 3
     
@@ -130,12 +134,16 @@ class Deformation:
                  bins_k2=150,                # résolution de l'histogramme : nombre de cases sur l'axe K2 (n'a rien de spatial)
                  bins_k3=150,               # idem sur l'axe K3 (entre -1 et 1)
                  # --- Profils radiaux (après les cartes) ---
-                 profils=(),                # courbes : (grandeur, composante, image[, graphe]) ; composante "" pour
-                                            # un scalaire, "x".."norme"/"radiale" pour U, "xx".."rθ" pour un tenseur ;
-                                            # graphe : numéro du graphique (sans numéro : un graphique par
-                                            # grandeur et composante)
+                 profils=(),                # courbes : (grandeur, composante, image[, graphe[, abscisse]]) ;
+                                            # composante "" pour un scalaire, "x".."norme"/"radiale" pour U,
+                                            # "xx".."rθ" pour un tenseur ; graphe : numéro du graphique (sans
+                                            # numéro : un graphique par grandeur et composante) ; abscisse :
+                                            # "rayon" ou "angle" (défaut : profil_abscisse), la même pour toutes
+                                            # les courbes d'un graphique
                  profil_anneaux=30,         # nombre d'anneaux entre r = 0 et le rayon de l'échantillon
                  profil_incertitude="ecart-type",   # plage tracée : "ecart-type", "min-max" ou "aucune"
+                 profil_abscisse="rayon",   # abscisse par défaut des courbes : "rayon" (r initial, mm) ou "angle"
+                                            # (φ depuis la verticale, vu du point central du plan initial, °)
                  point_axe=None):           # tache du centre (colonne de X3d) ; None = la plus proche du centre
                                             # de la zone initiale (comme le script 8)
         for nom, val, choix in (("interpolation", interpolation, self.INTERPOLATIONS),
@@ -199,9 +207,19 @@ class Deformation:
         self.bins_k2 = int(bins_k2)
         self.bins_k3 = int(bins_k3)
         self.carte = None
+        if profil_abscisse not in self.ABSCISSES:
+            raise ValueError(f"profil_abscisse : {', '.join(self.ABSCISSES)}")
         self.profils = tuple((str(p[0]), str(p[1] or ""), int(p[2]),
-                              int(p[3]) if len(p) > 3 and p[3] is not None else None) for p in profils)
-        for g, c, _, _ in self.profils:
+                              int(p[3]) if len(p) > 3 and p[3] is not None else None,
+                              str(p[4]) if len(p) > 4 and p[4] else profil_abscisse) for p in profils)
+        par_graphe = {}
+        for g, c, _, graphe, abscisse in self.profils:
+            if abscisse not in self.ABSCISSES:
+                raise ValueError(f"Profil : abscisse {abscisse!r} inconnue ({', '.join(self.ABSCISSES)})")
+            if graphe is not None and par_graphe.setdefault(graphe, abscisse) != abscisse:
+                raise ValueError(f"Profils : le graphe {graphe} mélange les abscisses "
+                                 f"{par_graphe[graphe]} et {abscisse} (une seule par graphe)")
+        for g, c, _, _, _ in self.profils:
             if g not in self.GRANDEURS:
                 raise ValueError(f"Profil : grandeur inconnue {g}")
             if c not in self.composantes_profil(g):
@@ -215,6 +233,7 @@ class Deformation:
             raise ValueError(f"profil_incertitude : {', '.join(self.INCERTITUDES)}")
         self.profil_anneaux = int(profil_anneaux)
         self.profil_incertitude = profil_incertitude
+        self.profil_abscisse = profil_abscisse
         self.point_axe = None if point_axe is None else int(point_axe)
         self.resultats_profils = None
 
@@ -621,14 +640,18 @@ class Deformation:
             cos, sin = np.where(r > 0, dx / r, 1.0), np.where(r > 0, dy / r, 0.0)
         rayon_max = float(r[g["dedans"]].max())
         bords = np.linspace(0, rayon_max, self.profil_anneaux + 1)
-        anneau = np.clip(np.digitize(r, bords) - 1, 0, self.profil_anneaux - 1)
+        bords_phi = np.linspace(0, 90.0, self.profil_anneaux + 1)
+        anneau_r = np.clip(np.digitize(r, bords) - 1, 0, self.profil_anneaux - 1)
+        if any(p[4] == "angle" for p in self.profils):   # repère du plan initial : normale = « verticale »
+            Rp, P0 = self.repere_plan_initial()
+            centre0 = (np.array([xc, yc, self.Z[0, j]]) - P0) @ Rp.T
         print(f"Profils radiaux : centre = tache {j}{' (automatique)' if self.point_axe is None else ''} "
               f"(x0 = {xc:.4g} mm, y0 = {yc:.4g} mm), rayon de l'échantillon {rayon_max:.4g} mm, "
-              f"{self.profil_anneaux} anneaux")
+              f"{self.profil_anneaux} anneaux (en r, ou en angle φ de 0 à 90°)")
 
         calcules = {}                              # champs des images hors de self.images, calculés une fois
         courbes = []
-        for k, (grandeur, comp, image, graphe) in enumerate(self.profils):
+        for k, (grandeur, comp, image, graphe, abscisse) in enumerate(self.profils):
             num = range(nb)[image]
             print(f"Profils radiaux : courbe {k + 1} / {len(self.profils)}", end="\r")
             if num in self.champs:
@@ -639,6 +662,12 @@ class Deformation:
                 champs = calcules[num]
             v = self._valeurs_profil(champs, grandeur, comp, cos, sin)
             ok = np.isfinite(v) & g["dedans"]
+            if abscisse == "angle":                # angle de chaque point sur le dôme à cette image
+                phi = self.angle_depuis_centre(champs, Rp, P0, centre0)
+                ok &= np.isfinite(phi)
+                anneau = np.clip(np.digitize(phi, bords_phi) - 1, 0, self.profil_anneaux - 1)
+            else:
+                anneau = anneau_r
             stats = {cle: np.full(self.profil_anneaux, np.nan) for cle in ("moyenne", "ecart_type", "min", "max")}
             nb_pts = np.zeros(self.profil_anneaux, dtype=int)
             for a in range(self.profil_anneaux):
@@ -647,11 +676,37 @@ class Deformation:
                 if vals.size:
                     stats["moyenne"][a], stats["ecart_type"][a] = vals.mean(), vals.std()
                     stats["min"][a], stats["max"][a] = vals.min(), vals.max()
-            courbes.append(dict(grandeur=grandeur, composante=comp, image=num, nb=nb_pts,
-                                graphe=graphe if graphe is not None else f"{grandeur} {comp}", **stats))
+            b_ = bords_phi if abscisse == "angle" else bords
+            courbes.append(dict(grandeur=grandeur, composante=comp, image=num, nb=nb_pts, abscisse=abscisse,
+                                x=(b_[:-1] + b_[1:]) / 2,
+                                graphe=graphe if graphe is not None else f"{grandeur} {comp} ({abscisse})", **stats))
         print()
         return {"centre": np.array([xc, yc]), "indice_centre": j, "r": (bords[:-1] + bords[1:]) / 2,
-                "bords": bords, "rayon_max": rayon_max, "courbes": courbes}
+                "phi": (bords_phi[:-1] + bords_phi[1:]) / 2, "bords": bords, "bords_phi": bords_phi,
+                "rayon_max": rayon_max, "courbes": courbes}
+
+    def repere_plan_initial(self):
+        """(R, P0) : rotation et origine telles que q = R (p − P0) ait z' normal au plan moyen des taches de
+        l'image 0 (état plat pour une source corrigée), orienté vers le dôme."""
+        x0, y0, z0 = self.X[0], self.Y[0], self.Z[0]
+        ok = np.isfinite(x0) & np.isfinite(y0) & np.isfinite(z0)
+        P0 = np.array([x0[ok].mean(), y0[ok].mean(), z0[ok].mean()])
+        A = np.column_stack((np.ones(ok.sum()), x0[ok] - P0[0], y0[ok] - P0[1]))
+        _, b, c = np.linalg.lstsq(A, z0[ok] - P0[2], rcond=None)[0]
+        n = np.array([-b, -c, 1.0]) / np.sqrt(1 + b * b + c * c)     # z inversé si besoin : dôme vers z > 0
+        ez = np.array([0.0, 0.0, 1.0])
+        v, cos = np.cross(n, ez), float(n @ ez)
+        Vx = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+        return np.eye(3) + Vx + Vx @ Vx / (1 + cos), P0             # rotation de n vers ez (Rodrigues)
+
+    def angle_depuis_centre(self, champs, Rp, P0, centre0):
+        """φ (°) de chaque nœud : angle entre la verticale et la droite (point central du plan initial ->
+        position actuelle du nœud) ; 0 au pôle, 90° dans le plan initial. NaN hors du masque."""
+        pos = champs["U"] + self._r_ref[1]                         # positions actuelles (U = r − r(référence))
+        q = (pos - P0) @ Rp.T - centre0
+        rho = np.hypot(q[..., 0], q[..., 1])
+        phi = np.degrees(np.arctan2(rho, q[..., 2]))
+        return np.where(champs["masque"], np.clip(phi, 0, 90), np.nan)  # sous le plan (bruit au mors) : 90°
 
     def tracer_profils(self):
         """Une fenêtre par numéro de graphe (ou, sans numéro, par grandeur et composante) ; une courbe par
@@ -664,9 +719,10 @@ class Deformation:
         if self.enregistrer_champs or self.enregistrer_figures:
             self.dossier_sortie.mkdir(parents=True, exist_ok=True)
         if self.enregistrer_champs:              # tableau : r puis, pour chaque courbe, moyenne, écart-type, min, max, nb
-            colonnes, entete = [r], ["r_mm"]
+            colonnes, entete = [r, res["phi"]], ["r_mm", "angle_deg"]     # abscisse de chaque courbe : _r ou _angle
             for c in res["courbes"]:
-                nom = f"{self.nom_courbe(c['grandeur'], c['composante'])}_image{c['image']}".replace(" ", "_")
+                nom = (f"{self.nom_courbe(c['grandeur'], c['composante'])}_image{c['image']}"
+                       f"_{'angle' if c['abscisse'] == 'angle' else 'r'}").replace(" ", "_")
                 for cle in ("moyenne", "ecart_type", "min", "max", "nb"):
                     colonnes.append(c[cle])
                     entete.append(f"{nom}_{cle}")
@@ -695,7 +751,7 @@ class Deformation:
                 k = vus.get(nom, 0)
                 vus[nom] = k + 1
                 etiquette = f"image {c['image']}" if len(noms) == 1 else f"{nom} - image {c['image']}"
-                ax.plot(r, c["moyenne"], linestyle=styles[k % len(styles)], marker=marqueurs[k % len(marqueurs)],
+                ax.plot(c["x"], c["moyenne"], linestyle=styles[k % len(styles)], marker=marqueurs[k % len(marqueurs)],
                         ms=4, mfc="none" if k else coul, color=coul, label=etiquette)
                 if self.profil_incertitude == "ecart-type":
                     bas, haut = c["moyenne"] - c["ecart_type"], c["moyenne"] + c["ecart_type"]
@@ -703,7 +759,7 @@ class Deformation:
                     bas, haut = c["min"], c["max"]
                 else:
                     continue
-                ax.fill_between(r, bas, haut, color=coul, alpha=0.15, lw=0)
+                ax.fill_between(c["x"], bas, haut, color=coul, alpha=0.15, lw=0)
             if len(noms) == 1:                           # une seule grandeur : son titre complet
                 c = courbes[0]
                 titre = self.GRANDEURS[c["grandeur"]][0] + (f" - composante {c['composante']}"
@@ -712,8 +768,13 @@ class Deformation:
                 titre = ", ".join(noms)
             numero = graphe if isinstance(graphe, int) else k_graphe
             ax.set_ylabel(" , ".join(noms))
-            ax.set_xlabel("r (mm), rayon dans la configuration initiale")
-            ax.set_xlim(0, res["rayon_max"])
+            if courbes[0]["abscisse"] == "angle":
+                ax.set_xlabel("φ (°), angle depuis la verticale, vu du point central du plan initial "
+                              "(dôme reconstruit à chaque image)")
+                ax.set_xlim(0, 90)
+            else:
+                ax.set_xlabel("r (mm), rayon dans la configuration initiale")
+                ax.set_xlim(0, res["rayon_max"])
             ax.grid(alpha=0.3)
             ax.legend(fontsize=9, loc="best")
             ax.set_title(f"Graphe {numero} : {titre}\n{self.source} - {plage} - centre : tache "
