@@ -46,6 +46,7 @@ import numpy as np
 
 from Pycaso.deformation_class import Deformation
 from Pycaso.reconstruction_class import Detect3D
+from Pycaso.fichiers import chemin_libre
 
 FICHIER_CORRECTION = "correction_infos.json"      # présent dans une source corrigée (image 0 = état plat)
 
@@ -576,7 +577,8 @@ class PressionUz:
         if self.enregistrer_resultats or self.enregistrer_figures:
             self.dossier_sortie.mkdir(parents=True, exist_ok=True)
         if self.enregistrer_resultats:
-            np.savetxt(self.dossier_sortie / "pression_uz.txt",
+            fichier = chemin_libre(self.dossier_sortie / "pression_uz.txt")
+            np.savetxt(fichier,
                        np.column_stack((numeros, temps, pression, uz_max, E, U)),
                        fmt=["%d"] + ["%.6g"] * 9,
                        header=f"image temps_s pression_{self.unite_pression} uz_max_mm "
@@ -584,7 +586,7 @@ class PressionUz:
                               f"y={self.centre[1]:.4g} mm ; U / image {self.ref_deplacement}"
                               + (f" ; plage {self.texte_plage()} (temps capteur)" if self.plage_limitee else "")
                               + ")")
-            print(f"Tableau enregistré : {self.dossier_sortie / 'pression_uz.txt'}")
+            print(f"Tableau enregistré : {fichier}")
         self._finir_pole(garde)
         if self.enregistrer_figures or self.afficher_figures:
             self.tracer()
@@ -629,7 +631,8 @@ class PressionUz:
             tab = np.column_stack((r["image"], r["temps"], r["pression"], pt("lambda_1"), pt("lambda_2"),
                                    pt("lambda_eq"), pt("kappa_1") * 1e3, pt("kappa_2") * 1e3, pt("R_moyen"),
                                    pt("tau"), pt("sigma_cauchy")))
-            np.savetxt(self.dossier_sortie / "pole.txt", tab, fmt=["%d"] + ["%.6g"] * 10,
+            fichier = chemin_libre(self.dossier_sortie / "pole.txt")
+            np.savetxt(fichier, tab, fmt=["%d"] + ["%.6g"] * 10,
                        header=f"au point de mesure (tache {self.indice_point}, x = {self.centre[0]:.4g} mm, "
                               f"y = {self.centre[1]:.4g} mm) ; courbure : surface ajustée sur les taches à moins de "
                               f"{self.rayon_pole:g} mm (au moins {self.MIN_TACHES_COURBURE})\n"
@@ -637,14 +640,13 @@ class PressionUz:
                               "kappa_1_1/m kappa_2_1/m R_moyen_mm=2/(k1+k2) "
                               f"tau_MPa=pR.lambda_eq/(2h0) sigma_MPa=pR.lambda_eq^2/(2h0) (h0 = "
                               f"{self.epaisseur_initiale} mm)")
-            print(f"Point de mesure : élongations, courbure et contrainte enregistrées dans "
-                  f"{self.dossier_sortie / 'pole.txt'}")
+            print(f"Point de mesure : élongations, courbure et contrainte enregistrées dans {fichier}")
 
     # ----- figures -----
 
     def _finir_figure(self, fig, nom):
         if self.enregistrer_figures:
-            fig.savefig(self.dossier_sortie / nom)
+            fig.savefig(chemin_libre(self.dossier_sortie / nom))
         if self.afficher_figures:
             plt.show()
         plt.close(fig)
@@ -667,15 +669,27 @@ class PressionUz:
         self._finir_figure(fig, "Pression_Uz.svg")
 
         ok_t = np.isfinite(r["temps"])
-        fig, ax1 = plt.subplots(figsize=(9, 6), layout="constrained")
+        fig, ax1 = plt.subplots(figsize=(10, 6), layout="constrained")
         l1 = ax1.plot(r["temps"][ok_t], r["pression"][ok_t], "o-", ms=3, c="tab:blue",
                       label=f"Pression ({self.unite_pression})")
         ax1.set_xlabel("temps (s)"); ax1.set_ylabel(f"Pression ({self.unite_pression})")
         ax2 = ax1.twinx()
         l2 = ax2.plot(r["temps"][ok_t], r["uz_max"][ok_t], "s-", ms=3, c="tab:orange", label=f"{quoi} (mm)")
         ax2.set_ylabel(f"{quoi} (mm)")
-        ax1.legend(l1 + l2, [l.get_label() for l in l1 + l2], loc="best")
-        ax1.set_title(f"{Path(self.dossier_essai).name} - {self.source} : pression et {quoi} au cours du temps")
+        ax1.yaxis.label.set_color("tab:blue")
+        ax2.yaxis.label.set_color("tab:orange")
+        # déformation au point de mesure : 3e axe, à droite de celui de Uz
+        ax3 = ax1.twinx()
+        ax3.spines["right"].set_position(("axes", 1.12))
+        l3 = []
+        ok_e = ok_t & np.isfinite(r["Ezz"])
+        if ok_e.any():
+            l3 += ax3.plot(r["temps"][ok_e], r["Ezz"][ok_e], "D--", ms=3, lw=1, c="tab:brown", label="Ezz")
+        ax3.set_ylabel(f"Déformation E (Green-Lagrange)")
+        lignes = l1 + l2 + l3
+        ax1.legend(lignes, [l.get_label() for l in lignes], loc="best")
+        ax1.set_title(f"{Path(self.dossier_essai).name} - {self.source} : pression, {quoi} et déformation "
+                      f"au cours du temps")
         ax1.grid(alpha=0.3)
         self._finir_figure(fig, "Pression_Uz_temps.svg")
 
@@ -762,9 +776,9 @@ class PressionUz:
         ok = np.isfinite(r["temps"])
         fig, ax = plt.subplots(figsize=(10, 6), layout="constrained")
         ax.plot(r["temps"][ok], self.valeur_point("tau")[ok], "o-", ms=3, lw=1.6, c="tab:red",
-                label="τ = p R λ / (2 h0)  (formule demandée)")
+                label="τ = p R λ / (2 h0) (PK1)")
         ax.plot(r["temps"][ok], self.valeur_point("sigma_cauchy")[ok], "s--", ms=3, lw=1.2, c="0.45",
-                label="σ = p R λ² / (2 h0)  (Cauchy, incompressible)")
+                label="σ = p R λ² / (2 h0) (Cauchy)")
         ax2 = ax.twinx()                                     # pression en fond, pour repère
         ax2.plot(r["temps"][ok], r["pression"][ok], c="tab:blue", lw=0.8, alpha=0.5)
         ax2.set_ylabel(f"Pression ({self.unite_pression})", color="tab:blue")
