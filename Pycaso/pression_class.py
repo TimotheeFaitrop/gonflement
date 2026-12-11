@@ -13,6 +13,10 @@ Remplace getuzpress.py. Pour chaque image de la reconstruction :
     Exx, Eyy, Ezz. Le point est une tache (point_centre, choisie sur la photo avec point_gui), par défaut
     celle qui est la plus proche du centre de la zone initiale.
 
+  - au même point : élongations principales dans le plan λ1, λ2 (tenseur C du nœud), courbures principales
+    κ1, κ2 et rayon R = 2/(κ1+κ2) (paraboloïde ajusté sur les taches à moins de rayon_pole mm, au moins
+    MIN_TACHES_COURBURE), contrainte τ = p R λ / (2 h0) si h0 est donnée ; pole.txt, Pole.svg,
+    Contrainte_temps.svg, Tau_E_centre.svg.
   - déplacement (Ux, Uy, Uz) de cette même tache, par rapport à l'image de référence (comme Uz max).
 
 Cinq figures sont toujours tracées (dont λzz = f(λxx), f(λyy) avec y = 1/x²) : Uz max = f(pression), pression et Uz max = f(temps),
@@ -34,6 +38,7 @@ Fichiers :
 import glob
 import os
 import time
+import warnings
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -43,6 +48,14 @@ from Pycaso.deformation_class import Deformation
 from Pycaso.reconstruction_class import Detect3D
 
 FICHIER_CORRECTION = "correction_infos.json"      # présent dans une source corrigée (image 0 = état plat)
+
+
+def _stats_lignes(v):
+    """Moyenne, min et max de chaque ligne (une image par ligne) en ignorant les NaN, sans avertissement."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmean(v, axis=1), np.nanmin(v, axis=1), np.nanmax(v, axis=1)
+
 
 
 def numero_image(chemin):
@@ -93,7 +106,7 @@ class PressionUz:
                  t_debut=None,              # (s, temps capteur) plage gardée : images et mesures hors de
                  t_fin=None,                # [t_debut, t_fin] retirées de tout ; None = pas de limite
                  # --- Uz max ---
-                 reference_deplacement=None,  # Uz = z − z(image de référence) ; None = 1re photo de la plage
+                 reference_deplacement=0,   # Uz = z − z(image de référence) ; None = 1re photo de la plage
                                               # de temps ; 0 = état plat si source corrigée
                  centile=100.0,             # 100 = maximum ; 99 ou 99.5 : moins sensible à une tache isolée
                  inverser_z=None,           # None = auto (dôme vers le haut) ; voir Deformation
@@ -103,10 +116,17 @@ class PressionUz:
                                             # None = la tache la plus proche du centre de la zone initiale
                  taille_grille=100,         # grille de la classe Deformation
                  interpolation_deformation="rbf",   # "rbf", "rbf_polynome" ou "griddata" ; voir Deformation
+                 # --- Pôle du dôme (élongations et rayons de courbure en chaque point de la zone) ---
+                 rayon_pole=10.0,           # (mm, config. initiale) taches autour du point de mesure servant à
+                                            # ajuster la surface pour la courbure ; 0 = pas de λ, R, τ
+                 epaisseur_initiale=2.0,    # h0 (mm) : contrainte au pôle τ = p R λ / (2 h0) ; None = non calculée
                  # --- Résultats ---
                  enregistrer_resultats=True,
                  enregistrer_figures=True,
-                 afficher_figures=True):
+                 afficher_figures=True,
+                 # --- Graphes optionnels (non tracés par défaut) ---
+                 graphe_lambda_zz=False,    # λzz = f(λxx), f(λyy) avec y = 1/x² (Lambda_zz.svg)
+                 graphe_pole=False):        # pression = f(λ1, λ2) et f(R) autour du point de mesure (Pole.svg)
         self.dossier_essai = dossier_essai or Detect3D.chemin_par_defaut(time.strftime("%Y_%m_%d"))
         if source is None:
             dispo = Deformation(dossier_essai=self.dossier_essai, source="-").sources_disponibles()
@@ -140,9 +160,17 @@ class PressionUz:
         self.indice_point = None
         self.taille_grille = int(taille_grille)
         self.interpolation_deformation = interpolation_deformation
+        self.rayon_pole = float(rayon_pole)
+        if self.rayon_pole < 0:
+            raise ValueError("rayon_pole : rayon ≥ 0 attendu (mm)")
+        self.epaisseur_initiale = None if epaisseur_initiale is None else float(epaisseur_initiale)
+        if self.epaisseur_initiale is not None and not self.epaisseur_initiale > 0:
+            raise ValueError("epaisseur_initiale : épaisseur h0 > 0 attendue (mm)")
         self.enregistrer_resultats = enregistrer_resultats
         self.enregistrer_figures = enregistrer_figures
         self.afficher_figures = afficher_figures
+        self.graphe_lambda_zz = bool(graphe_lambda_zz)
+        self.graphe_pole = bool(graphe_pole)
 
     RESULTATS = ("resultats", "deformation", "capteur")
 
@@ -381,11 +409,101 @@ class PressionUz:
         nb = len(d.X)
         E = np.full((nb, 3), np.nan)
         lignes = range(nb) if lignes is None else list(lignes)
+        pole = self._preparer_pole(d, j, ic, jc, nb) if self.rayon_pole > 0 else None
         for i, k in enumerate(lignes):
             print(f"Déformation au point {j} : image {i + 1} / {len(lignes)}", end="\r")
-            E[k] = np.diag(d.calculer(k)["E"][ic, jc])
+            ch = d.calculer(k)
+            E[k] = np.diag(ch["E"][ic, jc])
+            if pole is not None:
+                self._calculer_pole(d, ch, k, pole)
         print()
+        self.pole = pole
         return centre, E
+
+    # ----- pôle du dôme -----
+
+    DEGRE_POLE = 2                     # degré du polynôme z(u, v) ajusté sur les taches de la zone du pôle :
+                                       # 2 = paraboloïde osculateur, le plus robuste au bruit sur une petite zone
+    MIN_TACHES_COURBURE = 25           # moins de taches dans la zone : les plus proches de l'axe sont prises
+    UNITES_PRESSION = {"Pa": 1.0, "hPa": 100.0, "kPa": 1e3, "MPa": 1e6, "mbar": 100.0, "bar": 1e5,
+                       "psi": 6894.757, "mmHg": 133.322}
+
+    def _preparer_pole(self, d, j, ic, jc, nb):
+        """Nœuds de la grille et taches dans le disque de rayon rayon_pole autour de la tache j (image 0)."""
+        g = d.grille
+        dist = np.hypot(g["X"] - d.X[0, j], g["Y"] - d.Y[0, j])
+        noeuds = g["dedans"] & (dist <= self.rayon_pole)
+        noeuds[ic, jc] = True                              # au moins le nœud du point de mesure
+        valides = np.isfinite(d.X[0]) & np.isfinite(d.Y[0]) & np.isfinite(d.Z[0])
+        dist_t = np.where(valides, np.hypot(d.X[0] - d.X[0, j], d.Y[0] - d.Y[0, j]), np.inf)
+        taches = dist_t <= self.rayon_pole
+        n = int(noeuds.sum())
+        print(f"Courbure au point de mesure : surface ajustée sur les taches à moins de {self.rayon_pole:g} mm "
+              f"de la tache {j} ({int(taches.sum())} taches)")
+        if taches.sum() < self.MIN_TACHES_COURBURE:          # courbure = dérivée seconde : il faut assez de taches
+            k = min(self.MIN_TACHES_COURBURE, int(valides.sum()))
+            taches = dist_t <= np.sort(dist_t)[k - 1]
+            print(f"   courbure : trop peu de taches dans la zone, ajustement sur les {int(taches.sum())} taches "
+                  f"les plus proches (jusqu'à {np.sort(dist_t)[k - 1]:.3g} mm de l'axe)")
+        vide = lambda: np.full((nb, n), np.nan)
+        i_point = int(np.searchsorted(np.flatnonzero(noeuds.ravel()), np.ravel_multi_index((ic, jc), noeuds.shape)))
+        return {"i_point": i_point, "noeuds": noeuds, "taches": taches, "X0": g["X"][noeuds], "Y0": g["Y"][noeuds],
+                "rho0": dist[noeuds], "lambda_1": vide(), "lambda_2": vide(), "kappa_1": vide(), "kappa_2": vide(),
+                "ecart_rms": np.full(nb, np.nan)}
+
+    def _calculer_pole(self, d, ch, k, pole):
+        """Image k : élongations principales dans le plan et courbures principales en chaque nœud de la zone.
+
+        Élongations : valeurs propres de la métrique C restreinte au plan tangent (F1ᵀF1), λ1 ≥ λ2.
+        Courbures : polynôme z(u, v) de degré DEGRE_POLE ajusté sur les taches
+        de la zone, dans un repère local (plan moyen des taches, normale vers le haut), dérivé
+        analytiquement en chaque nœud ; κ1 ≥ κ2 > 0 pour un dôme gonflé (1/mm).
+        """
+        m = pole["noeuds"]
+        C2 = ch["C"][m][:, :2, :2]
+        ok = np.isfinite(C2).all(axis=(1, 2))
+        l2 = np.full((len(C2), 2), np.nan)
+        if ok.any():
+            l2[ok] = np.linalg.eigvalsh(C2[ok])
+        with np.errstate(invalid="ignore"):
+            pole["lambda_1"][k], pole["lambda_2"][k] = np.sqrt(l2[:, 1]), np.sqrt(l2[:, 0])
+
+        P = np.column_stack((d.X[k], d.Y[k], d.Z[k]))[pole["taches"]]
+        P = P[np.isfinite(P).all(axis=1)]
+        if len(P) < 6:
+            return
+        deg = self.DEGRE_POLE
+        P0 = P.mean(axis=0)
+        _, _, Vt = np.linalg.svd(P - P0)
+        if Vt[2, 2] < 0:
+            Vt = -Vt
+        u, v, w = ((P - P0) @ Vt.T).T                       # repère local : (u, v) dans le plan moyen, w normal
+        s = max(np.max(np.hypot(u, v)), 1e-9)
+        exps = [(a, b) for a in range(deg + 1) for b in range(deg + 1 - a)]
+        A = np.column_stack([(u / s) ** a * (v / s) ** b for a, b in exps])
+        coef, *_ = np.linalg.lstsq(A, w, rcond=None)
+        pole["ecart_rms"][k] = float(np.sqrt(np.mean((A @ coef - w) ** 2)))
+
+        r = ch["U"][m] + d._r_ref[1][m]                     # positions actuelles des nœuds (U = r − r(image 0))
+        q = (r - P0) @ Vt.T
+        uu, vv = q[:, 0] / s, q[:, 1] / s
+
+        def derivee(du, dv):
+            tot = np.zeros_like(uu)
+            for c, (a, b) in zip(coef, exps):
+                if a >= du and b >= dv:
+                    fa = np.prod(range(a - du + 1, a + 1)) if du else 1
+                    fb = np.prod(range(b - dv + 1, b + 1)) if dv else 1
+                    tot += c * fa * fb * uu ** (a - du) * vv ** (b - dv)
+            return tot / s ** (du + dv)
+
+        p, qq = derivee(1, 0), derivee(0, 1)
+        r_, s_, t_ = derivee(2, 0), derivee(1, 1), derivee(0, 2)
+        g1 = 1 + p ** 2 + qq ** 2
+        H = -((1 + qq ** 2) * r_ - 2 * p * qq * s_ + (1 + p ** 2) * t_) / (2 * g1 ** 1.5)   # > 0 : dôme
+        K = (r_ * t_ - s_ ** 2) / g1 ** 2
+        ecart = np.sqrt(np.clip(H ** 2 - K, 0, None))
+        pole["kappa_1"][k], pole["kappa_2"][k] = H + ecart, H - ecart
 
     # ----- point d'entrée -----
 
@@ -467,9 +585,60 @@ class PressionUz:
                               + (f" ; plage {self.texte_plage()} (temps capteur)" if self.plage_limitee else "")
                               + ")")
             print(f"Tableau enregistré : {self.dossier_sortie / 'pression_uz.txt'}")
+        self._finir_pole(garde)
         if self.enregistrer_figures or self.afficher_figures:
             self.tracer()
         return self.resultats
+
+    def valeur_point(self, cle):
+        """Grandeur du pôle (λ1, λ2, λeq, R, τ...) au nœud du point de mesure, une valeur par image."""
+        pole = getattr(self, "pole", None)
+        if pole is None or cle not in pole:
+            return None
+        return pole[cle][:, pole["i_point"]]
+
+    def _finir_pole(self, garde):
+        """Zone du pôle : garde les images de la plage, enregistre pole.txt (une ligne par image et par nœud)."""
+        pole = getattr(self, "pole", None)
+        if pole is None:
+            return
+        for cle in ("lambda_1", "lambda_2", "kappa_1", "kappa_2", "ecart_rms"):
+            pole[cle] = pole[cle][garde]
+        r = self.resultats
+        with np.errstate(invalid="ignore", divide="ignore"):
+            km = (pole["kappa_1"] + pole["kappa_2"]) / 2
+            pole["R_moyen"] = 1 / np.abs(km)                                    # mm, rayon de la courbure moyenne
+            lam = np.sqrt(pole["lambda_1"] * pole["lambda_2"])
+        pole["lambda_eq"] = lam
+        nb_i, nb_n = pole["lambda_1"].shape
+        if self.epaisseur_initiale is not None:
+            if self.unite_pression not in self.UNITES_PRESSION:
+                print(f"⚠ unité de pression {self.unite_pression!r} inconnue ({', '.join(self.UNITES_PRESSION)}) : "
+                      "contrainte non calculée")
+            else:
+                if not self.pression_relative:
+                    print("⚠ pression non relative : la contrainte demande la surpression (cocher « pression relative »)")
+                p_pa = r["pression"][:, None] * self.UNITES_PRESSION[self.unite_pression]
+                h0 = self.epaisseur_initiale
+                # MPa : Pa · mm / mm = Pa, / 1e6
+                with np.errstate(invalid="ignore"):          # p = 0 et R = ∞ (état plat) : NaN
+                    pole["tau"] = p_pa * pole["R_moyen"] * lam / (2 * h0) / 1e6
+                    pole["sigma_cauchy"] = p_pa * pole["R_moyen"] * lam ** 2 / (2 * h0) / 1e6
+        if self.enregistrer_resultats:
+            pt = lambda cle: pole[cle][:, pole["i_point"]] if cle in pole else np.full(nb_i, np.nan)
+            tab = np.column_stack((r["image"], r["temps"], r["pression"], pt("lambda_1"), pt("lambda_2"),
+                                   pt("lambda_eq"), pt("kappa_1") * 1e3, pt("kappa_2") * 1e3, pt("R_moyen"),
+                                   pt("tau"), pt("sigma_cauchy")))
+            np.savetxt(self.dossier_sortie / "pole.txt", tab, fmt=["%d"] + ["%.6g"] * 10,
+                       header=f"au point de mesure (tache {self.indice_point}, x = {self.centre[0]:.4g} mm, "
+                              f"y = {self.centre[1]:.4g} mm) ; courbure : surface ajustée sur les taches à moins de "
+                              f"{self.rayon_pole:g} mm (au moins {self.MIN_TACHES_COURBURE})\n"
+                              f"image temps_s pression_{self.unite_pression} lambda_1 lambda_2 lambda_eq=sqrt(l1.l2) "
+                              "kappa_1_1/m kappa_2_1/m R_moyen_mm=2/(k1+k2) "
+                              f"tau_MPa=pR.lambda_eq/(2h0) sigma_MPa=pR.lambda_eq^2/(2h0) (h0 = "
+                              f"{self.epaisseur_initiale} mm)")
+            print(f"Point de mesure : élongations, courbure et contrainte enregistrées dans "
+                  f"{self.dossier_sortie / 'pole.txt'}")
 
     # ----- figures -----
 
@@ -482,51 +651,130 @@ class PressionUz:
 
     def tracer(self):
         r = self.resultats
-        ok = np.isfinite(r["uz_max"]) & np.isfinite(r["pression"])
+        # source corrigée : la ligne 0 est l'état plat (image plane de la rectification), pression mise à 0,
+        # E = 0 (référence de E) -> point artificiel, retiré de Uz = f(pression) et de pression = f(E)
+        sans_plat = np.ones(len(r["pression"]), dtype=bool)
+        if self.est_corrigee:
+            sans_plat[0] = False
+        ok = np.isfinite(r["uz_max"]) & np.isfinite(r["pression"]) & sans_plat
         quoi = "Uz max" if self.centile >= 100 else f"Uz (centile {self.centile:g})"
+        ref = getattr(self, "ref_deplacement", self.reference_deplacement)
         fig, ax = plt.subplots(figsize=(9, 6), layout="constrained")
         ax.plot(r["pression"][ok], r["uz_max"][ok], "o-", ms=3, label=self.source)
-        ax.set_ylabel(f"{quoi} (mm)"); ax.set_xlabel(f"Pression ({self.unite_pression})")
+        ax.set_ylabel(f"{quoi} (mm, / image {ref})"); ax.set_xlabel(f"Pression ({self.unite_pression})")
         ax.set_title(f"{Path(self.dossier_essai).name} - {self.source}")
         ax.grid(alpha=0.3); ax.legend(fontsize=10)
         self._finir_figure(fig, "Pression_Uz.svg")
- 
+
         ok_t = np.isfinite(r["temps"])
-        fig, ax1 = plt.subplots(figsize=(10, 6), layout="constrained")
+        fig, ax1 = plt.subplots(figsize=(9, 6), layout="constrained")
         l1 = ax1.plot(r["temps"][ok_t], r["pression"][ok_t], "o-", ms=3, c="tab:blue",
                       label=f"Pression ({self.unite_pression})")
         ax1.set_xlabel("temps (s)"); ax1.set_ylabel(f"Pression ({self.unite_pression})")
         ax2 = ax1.twinx()
         l2 = ax2.plot(r["temps"][ok_t], r["uz_max"][ok_t], "s-", ms=3, c="tab:orange", label=f"{quoi} (mm)")
         ax2.set_ylabel(f"{quoi} (mm)")
-        ax1.yaxis.label.set_color("tab:blue")
-        ax2.yaxis.label.set_color("tab:orange")
-        # déformation au point de mesure : 3e axe, à droite de celui de Uz
-        ax3 = ax1.twinx()
-        ax3.spines["right"].set_position(("axes", 1.12))
-        l3 = []
-        ok_e = ok_t & np.isfinite(r["Ezz"])
-        if ok_e.any():
-                l3 += ax3.plot(r["temps"][ok_e], r["Ezz"][ok_e], "D--", ms=3, lw=1, c="tab:brown", label="Ezz")
-        ax3.set_ylabel(f"Déformation E (Green-Lagrange)")
-        lignes = l1 + l2 + l3
-        ax1.legend(lignes, [l.get_label() for l in lignes], loc="best")
-        ax1.set_title(f"{Path(self.dossier_essai).name} - {self.source} : pression, {quoi} et déformation "
-                      f"au cours du temps")
+        ax1.legend(l1 + l2, [l.get_label() for l in l1 + l2], loc="best")
+        ax1.set_title(f"{Path(self.dossier_essai).name} - {self.source} : pression et {quoi} au cours du temps")
         ax1.grid(alpha=0.3)
         self._finir_figure(fig, "Pression_Uz_temps.svg")
- 
-        # pression = f(E) au point central du dôme
+
+        # contrainte τ = f(E), τ et E au même point de mesure ; sans h0 : pression = f(E)
+        pole = getattr(self, "pole", None)
+        avec_tau = pole is not None and "tau" in pole
+        if avec_tau:
+            y = self.valeur_point("tau")
+            nom_y, quoi, fichier = "τ au point de mesure (MPa)", "τ = f(E)", "Tau_E_centre.svg"
+        else:
+            y = r["pression"]
+            nom_y, quoi, fichier = f"Pression ({self.unite_pression})", "pression = f(E)", "Pression_E_centre.svg"
+            print("Courbe τ = f(E) : donner l'épaisseur initiale h0 et un rayon pour la courbure > 0 ; "
+                  "pression = f(E) tracée à la place")
         fig, ax = plt.subplots(figsize=(9, 6), layout="constrained")
         for nom, couleur in (("Exx", "tab:blue"), ("Eyy", "tab:orange"), ("Ezz", "tab:green")):
-            ok_e = np.isfinite(r[nom]) & np.isfinite(r["pression"])
-            ax.plot(r[nom][ok_e], r["pression"][ok_e], "o-", ms=3, c=couleur, label=nom)
+            ok_e = np.isfinite(r[nom]) & np.isfinite(y) & sans_plat
+            ax.plot(r[nom][ok_e], y[ok_e], "o-", ms=3, c=couleur, label=nom)
         ax.set_xlabel("Déformation de Green-Lagrange E (au point de mesure)")
-        ax.set_ylabel(f"Pression ({self.unite_pression})")
-        ax.set_title(f"{Path(self.dossier_essai).name} - {self.source} : pression = f(E), tache {self.indice_point} "
-                     f"(x = {self.centre[0]:.3g} mm, y = {self.centre[1]:.3g} mm)")
+        ax.set_ylabel(nom_y)
+        ax.set_title(f"{Path(self.dossier_essai).name} - {self.source} : {quoi}, tache {self.indice_point} "
+                     f"(x = {self.centre[0]:.3g} mm, y = {self.centre[1]:.3g} mm)"
+                     + (f"\nτ = p R λ / (2 h0) au même point, h0 = {self.epaisseur_initiale:g} mm"
+                        if avec_tau else ""), fontsize=10)
         ax.grid(alpha=0.3); ax.legend(fontsize=10)
-        self._finir_figure(fig, "Pression_E_centre.svg")
+        self._finir_figure(fig, fichier)
+
+        if self.graphe_lambda_zz:                       # graphes optionnels
+            self.tracer_lambda()
+        if self.graphe_pole:
+            self.tracer_pole()
+        self.tracer_contrainte()
+        self.tracer_tout()
+
+    def tracer_pole(self):
+        """Pression = f(λ1, λ2) et pression = f(R) : moyenne sur les nœuds à moins de rayon_pole du point de mesure
+        (trait) et enveloppe min-max de ces nœuds (bande)."""
+        pole = getattr(self, "pole", None)
+        if pole is None or "R_moyen" not in pole:
+            return
+        r = self.resultats
+        garde = np.isfinite(r["pression"])
+        if self.est_corrigee:
+            garde[0] = False                                # état plat : pas de courbure, élongation 1
+        p = r["pression"][garde]
+        n = len(pole["X0"])
+        zone = f"{n} nœud(s) à moins de {self.rayon_pole:g} mm"
+
+        def enveloppe(ax, cle, couleur, nom):
+            moy, mini, maxi = _stats_lignes(pole[cle][garde])
+            if not np.isfinite(moy).any():
+                return False
+            ax.fill_betweenx(p, mini, maxi, color=couleur, alpha=0.2, lw=0, label=f"{nom} : enveloppe min-max")
+            ax.plot(moy, p, "o-", ms=3, c=couleur, label=f"{nom} : moyenne")
+            return True
+
+        fig, (a1, a2) = plt.subplots(1, 2, figsize=(13, 5.5), layout="constrained")
+        enveloppe(a1, "lambda_1", "tab:blue", "λ1 (max)")
+        enveloppe(a1, "lambda_2", "tab:orange", "λ2 (min)")
+        a1.set_xlabel("élongation principale dans le plan λ")
+        a1.set_ylabel(f"Pression ({self.unite_pression})")
+        a1.grid(alpha=0.3); a1.legend(fontsize=8)
+        a1.set_title("Élongations (λ1 ≈ λ2 : biaxial équilibré)", fontsize=10)
+
+        if enveloppe(a2, "R_moyen", "tab:green", "R = 2/(κ1+κ2)"):
+            a2.set_xscale("log")                            # faibles pressions : R → ∞ (membrane presque plane)
+            a2.legend(fontsize=8)
+        else:
+            a2.text(0.5, 0.5, "rayon de courbure non calculé\n(voir la console)",
+                    ha="center", va="center", transform=a2.transAxes)
+        a2.set_xlabel("rayon de courbure R (mm, échelle log)")
+        a2.set_ylabel(f"Pression ({self.unite_pression})")
+        a2.grid(alpha=0.3, which="both")
+        a2.set_title("Rayon de courbure moyen", fontsize=10)
+        fig.suptitle(f"{Path(self.dossier_essai).name} - {self.source} : autour du point de mesure (tache "
+                     f"{self.indice_point}), {zone}")
+        self._finir_figure(fig, "Pole.svg")
+
+    def tracer_contrainte(self):
+        """Contrainte au point de mesure en fonction du temps : τ = p R λ / (2 h0) (et σ de Cauchy pour comparer)."""
+        if self.valeur_point("tau") is None:
+            return
+        r = self.resultats
+        ok = np.isfinite(r["temps"])
+        fig, ax = plt.subplots(figsize=(10, 6), layout="constrained")
+        ax.plot(r["temps"][ok], self.valeur_point("tau")[ok], "o-", ms=3, lw=1.6, c="tab:red",
+                label="τ = p R λ / (2 h0)  (formule demandée)")
+        ax.plot(r["temps"][ok], self.valeur_point("sigma_cauchy")[ok], "s--", ms=3, lw=1.2, c="0.45",
+                label="σ = p R λ² / (2 h0)  (Cauchy, incompressible)")
+        ax2 = ax.twinx()                                     # pression en fond, pour repère
+        ax2.plot(r["temps"][ok], r["pression"][ok], c="tab:blue", lw=0.8, alpha=0.5)
+        ax2.set_ylabel(f"Pression ({self.unite_pression})", color="tab:blue")
+        ax2.tick_params(axis="y", colors="tab:blue")
+        ax.set_xlabel("temps (s)")
+        ax.set_ylabel("Contrainte (MPa)")
+        ax.grid(alpha=0.3); ax.legend(fontsize=9, loc="upper left")
+        ax.set_title(f"{Path(self.dossier_essai).name} - {self.source} : contrainte au point de mesure "
+                     f"(tache {self.indice_point}), h0 = {self.epaisseur_initiale:g} mm")
+        self._finir_figure(fig, "Contrainte_temps.svg")
 
     def tracer_lambda(self):
         """λzz = f(λxx) et λzz = f(λyy) au point de mesure, avec la courbe y = 1/x².
@@ -558,11 +806,14 @@ class PressionUz:
         self._finir_figure(fig, "Lambda_zz.svg")
 
     def tracer_tout(self):
-        """« Plot all » : tout en fonction du temps (temps des images).
+        """« Plot all » : tout en fonction du temps (temps des images), tableau de 3 x 2 graphes.
 
-        Haut : pression, débit volumique et débit massique du capteur (toutes les mesures), chacun sur son
-        axe ; pression aux images en points. Milieu : Exx, Eyy, Ezz au point de mesure. Bas : Ux, Uy, Uz
-        de la même tache. Le temps du capteur est ramené au temps des images (t − décalage).
+            capteur (pression, débits, un axe chacun)  |  Exx, Eyy, Ezz au point de mesure
+            Ux, Uy, Uz du point de mesure              |  élongations λ1, λ2 au point de mesure
+            rayon de courbure R au point de mesure     |  contrainte τ au point de mesure
+        λ, R et τ : au nœud du point de mesure (le même que pour E) ; graphe laissé vide avec un message
+        si elles ne sont pas calculées. Le temps du capteur est ramené
+        au temps des images (t − décalage).
         """
         r = self.resultats
         c = getattr(self, "capteur", None) or self.lire_capteur()
@@ -573,9 +824,10 @@ class PressionUz:
         titre = f"{Path(self.dossier_essai).name} - {self.source}"
         point = (f"tache {self.indice_point} (x = {self.centre[0]:.3g} mm, y = {self.centre[1]:.3g} mm)"
                  if getattr(self, "centre", None) else f"tache {self.indice_point}")
+        pole = getattr(self, "pole", None)
 
-        fig, (ax_p, ax_e, ax_u) = plt.subplots(3, 1, figsize=(12, 11), sharex=True, layout="constrained",
-                                               gridspec_kw={"height_ratios": (1.3, 1, 1)})
+        fig, axes = plt.subplots(3, 2, figsize=(17, 12), sharex=True, layout="constrained")
+        (ax_p, ax_e), (ax_u, ax_l), (ax_r, ax_t) = axes
         # --- capteur : un axe par grandeur ---
         courbes = []
         lp = ax_p.plot(t_c, c["pression"], "-", lw=1.2, c="tab:blue",
@@ -591,23 +843,23 @@ class PressionUz:
                 continue
             ax = ax_p.twinx()
             if decal:
-                ax.spines["right"].set_position(("axes", 1 + 0.09 * decal))
+                ax.spines["right"].set_position(("axes", 1 + 0.14 * decal))
             decal += 1
             l = ax.plot(t_c, c[cle], "-", lw=1.2, c=couleur, label=noms.get(cle, defaut))
             ax.set_ylabel(l[0].get_label(), color=couleur)
             ax.tick_params(axis="y", colors=couleur)
             ax.spines["right"].set_color(couleur)
             courbes += l
-        ax_p.legend(courbes, [l.get_label() for l in courbes], loc="upper left", fontsize=9)
+        ax_p.legend(courbes, [l.get_label() for l in courbes], loc="upper left", fontsize=8)
         ax_p.grid(alpha=0.3)
-        ax_p.set_title(f"{titre} : capteur, déformation et déplacement au cours du temps")
+        ax_p.set_title("Capteur", fontsize=10)
 
         # --- E de Green-Lagrange au point de mesure ---
         for nom, couleur in (("Exx", "tab:blue"), ("Eyy", "tab:orange"), ("Ezz", "tab:green")):
             ax_e.plot(t, r[nom][ok_t], "o-", ms=3, c=couleur, label=nom)
         ax_e.set_ylabel("E (Green-Lagrange)")
         ax_e.set_title(f"Déformation au point de mesure : {point}", fontsize=10)
-        ax_e.grid(alpha=0.3); ax_e.legend(fontsize=9, loc="upper left")
+        ax_e.grid(alpha=0.3); ax_e.legend(fontsize=8, loc="upper left")
 
         # --- déplacement de la même tache ---
         ref = getattr(self, "ref_deplacement", self.reference_deplacement)
@@ -615,7 +867,49 @@ class PressionUz:
             if nom in r:
                 ax_u.plot(t, r[nom][ok_t], "o-", ms=3, c=couleur, label=nom)
         ax_u.set_ylabel("U (mm)")
-        ax_u.set_xlabel("temps (s)")
         ax_u.set_title(f"Déplacement du point de mesure (/ image {ref})", fontsize=10)
-        ax_u.grid(alpha=0.3); ax_u.legend(fontsize=9, loc="upper left")
+        ax_u.grid(alpha=0.3); ax_u.legend(fontsize=8, loc="upper left")
+
+        # --- grandeurs au point de mesure (même nœud que E) ---
+        def trace_pole(ax, cle, couleur, nom):
+            v = self.valeur_point(cle)
+            if v is None or not np.isfinite(v[ok_t]).any():
+                return False
+            ax.plot(t, v[ok_t], "o-", ms=3, c=couleur, label=nom)
+            return True
+
+        def manque(ax, texte):
+            ax.text(0.5, 0.5, texte, ha="center", va="center", transform=ax.transAxes, color="0.4")
+
+        if trace_pole(ax_l, "lambda_1", "tab:blue", "λ1 (max)") | trace_pole(ax_l, "lambda_2", "tab:orange", "λ2 (min)"):
+            ax_l.legend(fontsize=8, loc="upper left")
+        else:
+            manque(ax_l, "élongations non calculées\n(rayon pour la courbure = 0)")
+        ax_l.set_ylabel("élongation λ")
+        ax_l.set_title("Élongations principales au point de mesure", fontsize=10)
+        ax_l.grid(alpha=0.3)
+
+        if trace_pole(ax_r, "R_moyen", "tab:green", "R = 2/(κ1+κ2)"):
+            ax_r.set_yscale("log")
+            ax_r.legend(fontsize=8, loc="upper right")
+        else:
+            manque(ax_r, "rayon de courbure non calculé\n(voir la console)")
+        ax_r.set_ylabel("R (mm, échelle log)")
+        ax_r.set_title("Rayon de courbure au point de mesure", fontsize=10)
+        ax_r.grid(alpha=0.3, which="both")
+
+        if trace_pole(ax_t, "tau", "tab:red", "τ = p R λ / (2 h0)"):
+            trace_pole(ax_t, "sigma_cauchy", "0.45", "σ = p R λ² / (2 h0)  (Cauchy)")
+            ax_t.legend(fontsize=8, loc="upper left")
+        else:
+            manque(ax_t, "contrainte non calculée\n(donner l'épaisseur initiale h0)")
+        ax_t.set_ylabel("contrainte (MPa)")
+        ax_t.set_title("Contrainte au point de mesure" + (f" (h0 = {self.epaisseur_initiale:g} mm)"
+                                               if self.epaisseur_initiale else ""), fontsize=10)
+        ax_t.grid(alpha=0.3)
+
+        for ax in (ax_r, ax_t):
+            ax.set_xlabel("temps (s)")
+            ax.xaxis.set_tick_params(labelbottom=True)
+        fig.suptitle(f"{titre} : au cours du temps")
         self._finir_figure(fig, "Tout_temps.svg")
