@@ -25,6 +25,48 @@ import matplotlib.pyplot as plt
 import os
 import pathlib
 
+# Rejet des coins aberrants lors de l'ajustement des polynômes de Lagrange et de Zernike :
+# None = aucun (moindres carrés simples, comme Pycaso d'origine) ; k = les coins dont l'écart
+# entre le point 3D connu et le point donné par le polynôme dépasse k écarts robustes (sur X, Y ou
+# Z) sont retirés, puis le polynôme est réajusté sans eux (jusqu'à ce que plus rien ne change).
+# Garde-fou : si plus de REJET_FRACTION_MAX des coins seraient retirés, les écarts ne viennent pas
+# de quelques coins bruités mais du modèle lui-même (degré trop faible, modèle inadapté) : on ne
+# retire rien et on le signale.
+REJET_ABERRANTS = None
+REJET_FRACTION_MAX = 0.05
+
+
+def _ajuster_polynome(x, M, nom=""):
+    """Constantes A telles que x ≈ A · M (moindres carrés), avec rejet des points aberrants
+    si REJET_ABERRANTS est un nombre. x : (3, n) points 3D ; M : (modes, n)."""
+    valide = np.all(np.isfinite(x), axis=0) & np.all(np.isfinite(M), axis=0)
+    A0 = np.matmul(x[:, valide], np.linalg.pinv(M[:, valide]))
+    if not REJET_ABERRANTS :
+        return A0
+    k = float(REJET_ABERRANTS)
+    garde, A = valide, A0
+    for _ in range(20) :
+        r = x - np.matmul(A, M)
+        med = np.nanmedian(r[:, garde], axis=1, keepdims=True)
+        sigma = 1.4826 * np.nanmedian(np.abs(r[:, garde] - med), axis=1, keepdims=True)
+        nouveau = valide & np.all(np.abs(r - med) <= k * np.maximum(sigma, 1e-12), axis=0)
+        if np.array_equal(nouveau, garde) or nouveau.sum() < M.shape[0] :
+            break
+        garde = nouveau
+        A = np.matmul(x[:, garde], np.linalg.pinv(M[:, garde]))
+    n_rejet = int((valide & ~garde).sum())
+    if n_rejet > REJET_FRACTION_MAX * valide.sum() :
+        print(f"{nom} : {n_rejet} coins sur {int(valide.sum())} dépasseraient {k:g} écarts robustes "
+              f"(plus de {100 * REJET_FRACTION_MAX:g} %) : ce n'est pas du bruit mais le modèle qui "
+              "décrit mal les données (degré ?). Aucun coin retiré.")
+        return A0
+    rms = np.sqrt(np.mean((x[:, garde] - np.matmul(A, M[:, garde])) ** 2, axis=1))
+    print(f"{nom} : {n_rejet} coin(s) aberrant(s) écarté(s) sur {int(valide.sum())} "
+          f"(seuil {k:g} écarts robustes) ; écart restant RMS X {rms[0]:.4f}, Y {rms[1]:.4f}, "
+          f"Z {rms[2]:.4f} mm")
+    return A
+
+
 def magnification (X1 : np.ndarray, 
                    X2 : np.ndarray,
                    x1 : np.ndarray,
@@ -829,7 +871,7 @@ def Lagrange_calibration (z_list : np.ndarray,
             # Do the system x = Ap*M, where M is the monomial of the real 
             # coordinates of crosses and x the image coordinates, and M the unknow
             M = solvel.Lagrange_Polynome({'polynomial_form' : Lagrange_pform}).pol_form(Xc1, Xc2)
-            Ap = np.matmul(x, np.linalg.pinv(M))
+            Ap = _ajuster_polynome(x, M, "Lagrange")
             Lagrange_constants = np.asarray(Ap)
             
             # Find and eventually plot the references plans
@@ -915,7 +957,7 @@ def Lagrange_calibration (z_list : np.ndarray,
         # Do the system x = Ap*M, where M is the monomial of the real 
         # coordinates of crosses and x the image coordinates, and M the unknow
         M = solvel.Lagrange_Polynome({'polynomial_form' : Lagrange_pform}).pol_form(Xc1, Xc2)
-        Ap = np.matmul(x, np.linalg.pinv(M))
+        Ap = _ajuster_polynome(x, M, "Lagrange")
         Lagrange_constants = np.asarray(Ap)
         
         # Find and eventually plot the references plans
@@ -1050,7 +1092,7 @@ def Zernike_calibration (z_list : np.ndarray,
             # Do the system x = Ap*M, where M is the monomial of the real 
             # coordinates of crosses and x the image coordinates, and M the unknow
             M = solvel.Zernike_Polynome({'polynomial_form' : Zernike_pform}).pol_form(Xc1, Xc2, Cameras_dimensions)
-            Ap = np.matmul(x, np.linalg.pinv(M))
+            Ap = _ajuster_polynome(x, M, "Zernike")
             Zernike_constants = np.asarray(Ap)
             
             # Find and eventually plot the references plans
@@ -1140,7 +1182,7 @@ def Zernike_calibration (z_list : np.ndarray,
         # Do the system x = Ap*M, where M is the monomial of the real 
         # coordinates of crosses and x the image coordinates, and M the unknow
         M = solvel.Zernike_Polynome({'polynomial_form' : Zernike_pform}).pol_form(Xc1, Xc2, Cameras_dimensions)
-        Ap = np.matmul(x, np.linalg.pinv(M))
+        Ap = _ajuster_polynome(x, M, "Zernike")
         Zernike_constants = np.asarray(Ap)
         
         # Find and eventually plot the references plans

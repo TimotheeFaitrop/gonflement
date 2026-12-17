@@ -127,8 +127,7 @@ class PressionUz:
                  afficher_figures=True,
                  # --- Graphes optionnels (non tracés par défaut) ---
                  graphe_lambda_zz=False,    # λzz = f(λxx), f(λyy) avec y = 1/x² (Lambda_zz.svg)
-                 graphe_pole=False,         # pression = f(λ1, λ2) et f(R) autour du point de mesure (Pole.svg)
-                 graphe_contrainte_deformation=False):   # τ = f(Exx, Eyy, Ezz) au point (Tau_E_centre.svg)
+                 graphe_pole=False):        # pression = f(λ1, λ2) et f(R) autour du point de mesure (Pole.svg)
         self.dossier_essai = dossier_essai or Detect3D.chemin_par_defaut(time.strftime("%Y_%m_%d"))
         if source is None:
             dispo = Deformation(dossier_essai=self.dossier_essai, source="-").sources_disponibles()
@@ -173,7 +172,6 @@ class PressionUz:
         self.afficher_figures = afficher_figures
         self.graphe_lambda_zz = bool(graphe_lambda_zz)
         self.graphe_pole = bool(graphe_pole)
-        self.graphe_contrainte_deformation = bool(graphe_contrainte_deformation)
 
     RESULTATS = ("resultats", "deformation", "capteur")
 
@@ -695,20 +693,6 @@ class PressionUz:
         ax1.grid(alpha=0.3)
         self._finir_figure(fig, "Pression_Uz_temps.svg")
 
-        if self.graphe_contrainte_deformation:          # graphe optionnel : τ = f(E)
-            self.tracer_tau_E(sans_plat)
-        self.tracer_tau_lambda(sans_plat)
-
-        if self.graphe_lambda_zz:                       # graphes optionnels
-            self.tracer_lambda()
-        if self.graphe_pole:
-            self.tracer_pole()
-        self.tracer_contrainte()
-        self.tracer_tout()
-
-    def tracer_tau_E(self, sans_plat):
-        """τ = f(Exx, Eyy, Ezz) au point de mesure ; sans h0 : pression = f(E) (Tau_E_centre.svg)."""
-        r = self.resultats
         # contrainte τ = f(E), τ et E au même point de mesure ; sans h0 : pression = f(E)
         pole = getattr(self, "pole", None)
         avec_tau = pole is not None and "tau" in pole
@@ -733,24 +717,12 @@ class PressionUz:
         ax.grid(alpha=0.3); ax.legend(fontsize=10)
         self._finir_figure(fig, fichier)
 
-    def tracer_tau_lambda(self, sans_plat):
-        """τ = f(λ) au point de mesure (le même que pour E) : λ1, λ2 et λeq = √(λ1 λ2), celle de la formule de τ."""
-        r = self.resultats
-        tau = self.valeur_point("tau")
-        if tau is None:
-            print("Courbe τ = f(λ) : donner l'épaisseur initiale h0 et un rayon pour la courbure > 0")
-            return
-        fig, ax = plt.subplots(figsize=(9, 6), layout="constrained")
-        lam = self.valeur_point("lambda_eq")
-        ok = np.isfinite(lam) & np.isfinite(tau) & sans_plat
-        ax.plot(lam[ok], tau[ok], "o-", ms=3, lw=1.2, c="k", label="λeq = √(λ1 λ2)")
-        ax.set_xlabel("élongation λ au point de mesure")
-        ax.set_ylabel("τ au point de mesure (MPa)")
-        ax.set_title(f"{Path(self.dossier_essai).name} - {self.source} : τ = f(λ), tache {self.indice_point} "
-                     f"(x = {self.centre[0]:.3g} mm, y = {self.centre[1]:.3g} mm)\n"
-                     f"τ = p R λeq / (2 h0), h0 = {self.epaisseur_initiale:g} mm", fontsize=10)
-        ax.grid(alpha=0.3); ax.legend(fontsize=10)
-        self._finir_figure(fig, "Tau_lambda_centre.svg")
+        if self.graphe_lambda_zz:                       # graphes optionnels
+            self.tracer_lambda()
+        if self.graphe_pole:
+            self.tracer_pole()
+        self.tracer_contrainte()
+        self.tracer_tout()
 
     def tracer_pole(self):
         """Pression = f(λ1, λ2) et pression = f(R) : moyenne sur les nœuds à moins de rayon_pole du point de mesure
@@ -804,9 +776,9 @@ class PressionUz:
         ok = np.isfinite(r["temps"])
         fig, ax = plt.subplots(figsize=(10, 6), layout="constrained")
         ax.plot(r["temps"][ok], self.valeur_point("tau")[ok], "o-", ms=3, lw=1.6, c="tab:red",
-                label="τ = p R λ / (2 h0)  (PK1)")
+                label="τ = p R λ / (2 h0) (PK1)")
         ax.plot(r["temps"][ok], self.valeur_point("sigma_cauchy")[ok], "s--", ms=3, lw=1.2, c="0.45",
-                label="σ = p R λ² / (2 h0)  (Cauchy)")
+                label="σ = p R λ² / (2 h0) (Cauchy)")
         ax2 = ax.twinx()                                     # pression en fond, pour repère
         ax2.plot(r["temps"][ok], r["pression"][ok], c="tab:blue", lw=0.8, alpha=0.5)
         ax2.set_ylabel(f"Pression ({self.unite_pression})", color="tab:blue")

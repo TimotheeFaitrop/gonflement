@@ -92,7 +92,7 @@ class DetectionSpots:
                  w_spots=False,                 # True si taches blanches sur fond sombre
                  figures_suivi=True,            # une figure .svg par image (lent) dans ROI_left / ROI_right
                  # --- Appariement des deux caméras ---
-                 seuils_recalage=(80.0, 30.0, 15.0),  # (sans étalonnage) distances max (px) des
+                 seuils_recalage=(80.0, 30.0, 10.0),  # (sans étalonnage) distances max (px) des
                                                 # itérations du recalage 2D, de la plus large à la plus serrée
                  modele_recalage="polynome2",   # (sans étalonnage) transformation droite -> gauche :
                                                 # affine, homographie, polynome2 ou polynome3
@@ -399,7 +399,7 @@ class DetectionSpots:
         ax[2].set_title(f"{nom} des paires retenues (limite {limite:g} {unite})")
         ax[2].legend()
         fig.tight_layout()
-        fig.savefig(f"{self.dossier}appariement.svg", dpi=120)
+        fig.savefig(f"{self.dossier}appariement.png", dpi=120)
         if self.afficher_figures:
             plt.show()
         plt.close(fig)

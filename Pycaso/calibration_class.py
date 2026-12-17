@@ -1,4 +1,5 @@
-"""Calibration stéréo : StereoComplex (modèle de rayons) ou Pycaso (Lagrange / Soloff / Zernike).
+"""Calibration stéréo : StereoComplex (modèle de rayons), OpenCV (sténopé + distorsion)
+ou Pycaso (Lagrange / Soloff / Zernike).
 
 Les hauteurs du plateau (z de départ, pas, z final) sont lues dans hauteurs_calibration.txt,
 écrit par le programme d'acquisition dans le dossier des images de calibration (voir
@@ -43,10 +44,25 @@ def _stereo_complex():
     return stereo_complex
 
 
-class Calibration:
-    """Calibration stéréo avec quatre méthodes interchangeables."""
+def _opencv_stereo():
+    """Module interface_gonflement/opencv_stereo.py (calibration OpenCV)."""
+    try:
+        from interface_gonflement import opencv_stereo
+    except ImportError:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "interface_gonflement"))
+        import opencv_stereo
+    return opencv_stereo
 
-    METHODS = ("StereoComplex", "Lagrange", "Soloff", "Zernike")
+
+class Calibration:
+    """Calibration stéréo avec cinq méthodes interchangeables."""
+
+    METHODS = ("StereoComplex", "OpenCV", "Lagrange", "Soloff", "Zernike")
+    METHODES_VUES_INCLINEES = ("StereoComplex", "OpenCV")   # celles qui utilisent les vues inclinées
+    DEGRES_OPENCV = (5, 8, 12, 14)                          # coefficients de distorsion
+    METHODES_PYCASO = ("Lagrange", "Soloff", "Zernike")
+    METHODES_COINS = ("hessienne", "charuco", "ray2d")      # localisation des coins (Pycaso)
+    FICHIER_COINS = "coins.json"            # méthode des coins, écrit dans le dossier de la calibration
 
     # Mire ChArUco (fixe)
     NCX = 12      # nombre de carrés en x
@@ -63,7 +79,9 @@ class Calibration:
                  right_subfolder="video_extenso_right",
                  show_plot=True,
                  date=None,                 # pour les titres ; None = celle de hauteurs_calibration.txt
-                 vues_inclinees=None):      # dossier des vues inclinées (StereoComplex), None = aucune
+                 vues_inclinees=None,       # dossier des vues inclinées (StereoComplex), None = aucune
+                 methode_coins="hessienne", # Pycaso : "hessienne" (historique), "charuco" ou "ray2d"
+                 rejet_aberrants=None):     # Lagrange / Zernike : rejet à k écarts robustes (None = aucun)
         self.path_images = Path(path_images)
         self.z_list = np.asarray(z_list)
         if date is None:
@@ -73,6 +91,10 @@ class Calibration:
         self.right_subfolder = right_subfolder
         self.show_plot = show_plot
         self.vues_inclinees = Path(vues_inclinees) if vues_inclinees else None
+        if methode_coins not in self.METHODES_COINS:
+            raise ValueError(f"methode_coins : {', '.join(self.METHODES_COINS)} (pas {methode_coins})")
+        self.methode_coins = methode_coins
+        self.rejet_aberrants = float(rejet_aberrants) if rejet_aberrants else None
 
     @staticmethod
     def results_dir_for(path_images):
@@ -107,7 +129,8 @@ class Calibration:
     @classmethod
     def from_params(cls, params):
         """Construit l'objet à partir du dictionnaire renvoyé par l'interface."""
-        keys = ("path_images", "z_list", "show_plot", "date", "vues_inclinees")
+        keys = ("path_images", "z_list", "show_plot", "date", "vues_inclinees", "methode_coins",
+                "rejet_aberrants")
         return cls(**{k: params[k] for k in keys if k in params})
 
     @staticmethod
@@ -171,9 +194,14 @@ class Calibration:
         f = self.fichier_hauteurs(self.path_images)
         if f is None:
             return
-        detail = (f"ordre de Zernike nmax {pform}" if method == "StereoComplex"
-                  else f"degré {pform}, {iterations} itérations")
-        if method == "StereoComplex" and self.vues_inclinees:
+        detail = {"StereoComplex": f"ordre de Zernike nmax {pform}",
+                  "OpenCV": f"{pform} coefficients de distorsion"}.get(
+            method, f"degré {pform}, {iterations} itérations")
+        if method in self.METHODES_PYCASO:
+            detail += f", coins {self.methode_coins}"
+            if self.rejet_aberrants and method != "Soloff":
+                detail += f", rejet à {self.rejet_aberrants:g} écarts robustes"
+        if method in self.METHODES_VUES_INCLINEES and self.vues_inclinees:
             n, _ = self.paires_vues_inclinees(self.vues_inclinees, self.left_subfolder,
                                               self.right_subfolder)
             detail += f", {len(n)} vues inclinées ({self.vues_inclinees})"
@@ -194,6 +222,8 @@ class Calibration:
         if method == "Soloff" and pform is not None and str(pform) not in \
                 ("111", "221", "222", "332", "333", "443", "444", "554", "555"):
             erreurs.append(f"Forme Soloff invalide : {pform}")
+        elif method == "OpenCV" and pform is not None and int(pform) not in self.DEGRES_OPENCV:
+            erreurs.append(f"OpenCV : coefficients de distorsion parmi {self.DEGRES_OPENCV} (pas {pform})")
         elif pform is not None and int(pform) < 1:
             erreurs.append(f"Degré invalide : {pform}")
         if len(self.z_list) < 2:
@@ -213,7 +243,7 @@ class Calibration:
             nb.append(n)
         if nb and any(n != len(self.z_list) for n in nb if n):
             avertissements.append(f"{len(self.z_list)} plans pour {' / '.join(map(str, nb))} photos (gauche / droite)")
-        if self.vues_inclinees and method == "StereoComplex":
+        if self.vues_inclinees and method in self.METHODES_VUES_INCLINEES:
             if not self.vues_inclinees.is_dir():
                 erreurs.append(f"Dossier des vues inclinées introuvable : {self.vues_inclinees}")
             else:
@@ -249,13 +279,14 @@ class Calibration:
     # ----- point d'entrée unique -----
 
     def run(self, method, pform, iterations):
-        """Lance la méthode choisie ('StereoComplex', 'Lagrange', 'Soloff' ou 'Zernike').
-        Pour StereoComplex, pform est l'ordre de Zernike nmax et iterations est ignoré."""
+        """Lance la méthode choisie ('StereoComplex', 'OpenCV', 'Lagrange', 'Soloff' ou 'Zernike').
+        Pour StereoComplex, pform est l'ordre de Zernike nmax ; pour OpenCV, le nombre de
+        coefficients de distorsion (5, 8, 12 ou 14). Pour ces deux méthodes, iterations est ignoré."""
         erreurs, _ = self.verifier(method, pform)
         if erreurs:
             raise FileNotFoundError("Calibration impossible :\n  " + "\n  ".join(erreurs))
         print(f"\n{self.date}\n#####\n{method} - début de la calibration\n#####")
-        res = {"StereoComplex": self.stereocomplex, "Lagrange": self.lagrange, "Soloff": self.soloff,
+        res = {"StereoComplex": self.stereocomplex, "OpenCV": self.opencv, "Lagrange": self.lagrange, "Soloff": self.soloff,
                "Zernike": self.zernike}[method](pform, iterations)
         self.noter_calcul(method, pform, iterations)
         return res
@@ -277,9 +308,22 @@ class Calibration:
                             sous_dossiers=(self.left_subfolder, self.right_subfolder),
                             afficher=self.show_plot, vues_inclinees=self.vues_inclinees)
 
+    def opencv(self, degre, iterations=None):
+        """Calibration OpenCV : sténopé + distorsion pour chaque caméra, pose dans le repère de Pycaso
+        (résultats dans results_calib/CV_<degre>/ : opencv_stereo.npz, bilan_calibration.json).
+        degre = nombre de coefficients de distorsion (5, 8, 12 ou 14). Les vues inclinées
+        (self.vues_inclinees) s'ajoutent aux plans z. Retourne le bilan (dictionnaire)."""
+        cvs = _opencv_stereo()
+        out = self._prepare(f"CV_{degre}")
+        print(f"Vues inclinées : {self.vues_inclinees or 'non utilisées'}", flush=True)
+        return cvs.calibrer(self.path_images, self.z_list, out, degre=int(degre),
+                            sous_dossiers=(self.left_subfolder, self.right_subfolder),
+                            afficher=self.show_plot, vues_inclinees=self.vues_inclinees)
+
     def lagrange(self, l_pform, iterations=10):
         """Retourne les constantes de Lagrange (et les sauve en .npy)."""
         out = self._prepare(f"Lpform_{l_pform}")
+        self._options_pycaso(out)
         L_constants, _mag = pcs.Lagrange_calibration(
             z_list=self.z_list, Lagrange_pform=l_pform, plotting=False,
             iterations=iterations, **self._cdict(out))
@@ -291,6 +335,7 @@ class Calibration:
         """spform parmi 111, 221, 222, 332, 333, 443, 444, 554, 555.
         Retourne (S0, S)."""
         out = self._prepare(f"Spform_{spform}")
+        self._options_pycaso(out)
         S0, S, _ = pcs.Soloff_calibration(
             z_list=self.z_list, Soloff_pform=spform, iterations=iterations,
             **self._cdict(out))
@@ -302,6 +347,7 @@ class Calibration:
     def zernike(self, nZ, iterations=9):
         """Retourne les constantes de Zernike A."""
         out = self._prepare(f"nZ_{nZ}")
+        self._options_pycaso(out)
         A, _ = pcs.Zernike_calibration(
             z_list=self.z_list, Zernike_pform=nZ, iterations=iterations,
             plotting=False, **self._cdict(out))
@@ -315,6 +361,19 @@ class Calibration:
         out = self.results_dir / tag
         out.mkdir(parents=True, exist_ok=True)
         return out
+
+    def _options_pycaso(self, out):
+        """Transmet la méthode des coins et le rejet des aberrants à Pycaso, et les note dans
+        <calibration>/coins.json (lu par la comparaison : repère en miroir avec « hessienne »)."""
+        import json
+        pcs.data.METHODE_COINS = self.methode_coins
+        pcs.REJET_ABERRANTS = self.rejet_aberrants
+        print(f"Coins de la mire : {self.methode_coins}"
+              + (f" ; rejet des aberrants à {self.rejet_aberrants:g} écarts robustes (Lagrange, Zernike)"
+                 if self.rejet_aberrants else ""), flush=True)
+        (out / self.FICHIER_COINS).write_text(json.dumps(
+            {"methode_coins": self.methode_coins, "rejet_aberrants": self.rejet_aberrants,
+             "repere_miroir": self.methode_coins == "hessienne"}, indent=1), encoding="utf-8")
 
     def _cdict(self, out):
         """Dictionnaire attendu par les fonctions de calibration Pycaso."""

@@ -8,7 +8,7 @@ Les hauteurs (z initial, z final, pas) sont lues dans hauteurs_calibration.txt, 
 l'acquisition dans le dossier des images de calibration, et recopiées dans les champs dès que
 ce dossier est choisi. Elles restent modifiables à la main.
 
-Vues inclinées (StereoComplex seulement) : paires d'images de la mire tenue inclinée / tournée,
+Vues inclinées (StereoComplex et OpenCV) : paires d'images de la mire tenue inclinée / tournée,
 ajoutées au calcul comme dans le module 0. Le dossier proposé est <essai>/Vues_inclinees, à côté
 du dossier des images (là où le module 0 les enregistre) ; un autre dossier peut être choisi.
 """
@@ -29,11 +29,14 @@ SOLOFF_FORMS = ["111", "221", "222", "332", "333", "443", "444", "554", "555"]
 # méthode : (valeurs proposées pour le degré, degré par défaut, itérations par défaut)
 METHOD_DEFAULTS = {
     "StereoComplex": ([str(i) for i in range(2, 17)], "10", 1),
+    "OpenCV":   (["5", "8", "12", "14"], "5", 1),
     "Lagrange": ([str(i) for i in range(1, 9)], "4", 10),
     "Soloff":   (SOLOFF_FORMS, "332", 8),
     "Zernike":  ([str(i) for i in range(2, 16)], "6", 9),
 }
-LABELS_PFORM = {"StereoComplex": "Ordre de Zernike (nmax)", "Lagrange": "Degré (Lpform)", "Soloff": "Forme (aab)", "Zernike": "Ordre (nZ)"}
+SANS_ITERATIONS = ("StereoComplex", "OpenCV")          # méthodes sans itérations (Pycaso seulement)
+AVEC_VUES = Calibration.METHODES_VUES_INCLINEES        # méthodes qui utilisent les vues inclinées
+LABELS_PFORM = {"StereoComplex": "Ordre de Zernike (nmax)", "OpenCV": "Coefficients de distorsion", "Lagrange": "Degré (Lpform)", "Soloff": "Forme (aab)", "Zernike": "Ordre (nZ)"}
 
 # dossier où l'explorateur « … » commence, et où l'on cherche la dernière calibration
 DOSSIER_PARCOURIR = "../../Expériences"
@@ -93,6 +96,8 @@ def ask_parameters(path_images=None):
         "z_step": tk.StringVar(value="2"),
         "move_metadata": tk.BooleanVar(value=False),
         "show_plot": tk.BooleanVar(value=True),
+        "methode_coins": tk.StringVar(value="ray2d"),
+        "rejet_aberrants": tk.StringVar(value="5"),
         "use_vues": tk.BooleanVar(value=True),
         "path_vues": tk.StringVar(value=""),
     }
@@ -125,15 +130,33 @@ def ask_parameters(path_images=None):
     sp_iter = ttk.Spinbox(f, from_=1, to=12, textvariable=v["iterations"], width=6)
     sp_iter.grid(row=2, column=1, sticky="w", **pad)
     sp_iter.configure(state="disabled")          # StereoComplex n'a pas d'itérations (Pycaso seulement)
+    ttk.Label(f, text="Coins de la mire (Pycaso)").grid(row=3, column=0, sticky="w", **pad)
+    cb_coins = ttk.Combobox(f, textvariable=v["methode_coins"], state="readonly", width=14,
+                            values=list(Calibration.METHODES_COINS))
+    cb_coins.grid(row=3, column=1, sticky="w", **pad)
+    ttk.Label(f, foreground=Style.GRIS, wraplength=420, justify="left",
+              text="ray2d : coins ChArUco nettoyés (aberrants remplacés) et complétés par un modèle "
+                   "de rayons 2D ; hessienne : méthode historique (repère en miroir, moins précise)").grid(
+        row=3, column=2, sticky="w", **pad)
+    ttk.Label(f, text="Rejet des aberrants (k)").grid(row=4, column=0, sticky="w", **pad)
+    en_rejet = ttk.Entry(f, textvariable=v["rejet_aberrants"], width=8)
+    en_rejet.grid(row=4, column=1, sticky="w", **pad)
+    ttk.Label(f, foreground=Style.GRIS, wraplength=420, justify="left",
+              text="Lagrange / Zernike : coins à plus de k écarts robustes du polynôme retirés, "
+                   "puis polynôme réajusté (vide ou 0 = aucun rejet)").grid(row=4, column=2, sticky="w", **pad)
+    cb_coins.configure(state="disabled")
+    en_rejet.configure(state="disabled")
 
     def on_method_change(*_):
         m = v["method"].get()
         values, default, it = METHOD_DEFAULTS[m]
-        cb_pform.configure(values=values, state="readonly" if m == "Soloff" else "normal")
+        cb_pform.configure(values=values, state="readonly" if m in ("Soloff", "OpenCV") else "normal")
         v["pform"].set(default)
         v["iterations"].set(it)
         lbl_pform.configure(text=LABELS_PFORM[m])
-        sp_iter.configure(state="disabled" if m == "StereoComplex" else "normal")
+        sp_iter.configure(state="disabled" if m in SANS_ITERATIONS else "normal")
+        cb_coins.configure(state="readonly" if m in Calibration.METHODES_PYCASO else "disabled")
+        en_rejet.configure(state="normal" if m in ("Lagrange", "Zernike") else "disabled")
         update_vues()
     cb_method.bind("<<ComboboxSelected>>", on_method_change)
 
@@ -232,7 +255,7 @@ def ask_parameters(path_images=None):
         row=0, column=1, sticky="e", **pad)
 
     # --- Vues inclinées (StereoComplex) ---
-    f = ttk.LabelFrame(corps, text="Vues inclinées de la mire (StereoComplex)")
+    f = ttk.LabelFrame(corps, text="Vues inclinées de la mire (StereoComplex, OpenCV)")
     f.grid(row=3, column=0, sticky="ew", **pad)
     ttk.Label(f, foreground=Style.GRIS, wraplength=640, justify="left",
               text="Des plans tous parallèles (plateau en Z) contraignent mal la focale et la profondeur. "
@@ -240,7 +263,7 @@ def ask_parameters(path_images=None):
                    "« Prendre une vue inclinée ») servent à l'ajustement du modèle ; le repère et les "
                    "écarts en mm restent calculés sur les plans z.").grid(
         row=0, column=0, columnspan=3, sticky="w", **pad)
-    ck_vues = ttk.Checkbutton(f, text="Utiliser les vues inclinées dans le calcul StereoComplex",
+    ck_vues = ttk.Checkbutton(f, text="Utiliser les vues inclinées dans le calcul StereoComplex / OpenCV",
                               variable=v["use_vues"])
     ck_vues.grid(row=1, column=0, columnspan=3, sticky="w", **pad)
     ttk.Label(f, text="Dossier des vues").grid(row=2, column=0, sticky="w", **pad)
@@ -254,11 +277,11 @@ def ask_parameters(path_images=None):
     etat["vues_auto"] = ""          # dernier dossier proposé automatiquement
 
     def vues_actives():
-        return v["method"].get() == "StereoComplex" and v["use_vues"].get()
+        return v["method"].get() in AVEC_VUES and v["use_vues"].get()
 
     def update_vues(*_):
         """État de la section et nombre de vues inclinées trouvées."""
-        sc = v["method"].get() == "StereoComplex"
+        sc = v["method"].get() in AVEC_VUES
         ck_vues.configure(state="normal" if sc else "disabled")
         etat_champ = "normal" if vues_actives() else "disabled"
         en_vues.configure(state=etat_champ)
@@ -325,6 +348,10 @@ def ask_parameters(path_images=None):
             z_list = build_z()
             pform = int(v["pform"].get())
             iterations = int(v["iterations"].get())
+            txt = v["rejet_aberrants"].get().strip().replace(",", ".")
+            rejet = float(txt) if txt else None
+            if rejet is not None and rejet < 0:
+                raise ValueError("rejet des aberrants : nombre ≥ 0 attendu")
         except (tk.TclError, ValueError) as err:
             messagebox.showerror("Erreur", f"Champ numérique invalide :\n{err}", parent=root)
             return
@@ -350,7 +377,8 @@ def ask_parameters(path_images=None):
         lu = etat["lu"]
         result.update(path_images=path, method=v["method"].get(), pform=pform, iterations=iterations,
                       z_list=z_list, move_metadata=v["move_metadata"].get(), show_plot=v["show_plot"].get(),
-                      date=lu["date"] if lu else None, vues_inclinees=vues)
+                      date=lu["date"] if lu else None, vues_inclinees=vues,
+                      methode_coins=v["methode_coins"].get(), rejet_aberrants=rejet or None)
         root.destroy()
 
     # rappel de la mire utilisée (fixée dans calibration_class.py, non modifiable ici)

@@ -75,8 +75,6 @@ class PressionGUI:
     GRAPHES_OPTIONNELS = [
         ("graphe_lambda_zz", "λzz en fonction de λxx et λyy, avec y = 1/x² (Lambda_zz.svg)"),
         ("graphe_pole", "Pression en fonction des élongations et du rayon de courbure au pôle (Pole.svg)"),
-        ("graphe_contrainte_deformation", "Contrainte τ en fonction des déformations Exx, Eyy, Ezz au point de mesure "
-                                          "(Tau_E_centre.svg)"),
     ]
     SENS = {"auto (dôme vers le haut)": None, "inverser": True, "garder": False}
     SEPARATEURS = {"virgule": ",", "point-virgule": ";", "tabulation": "\t", "espaces": ""}

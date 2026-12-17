@@ -44,12 +44,23 @@ def _modele_stereocomplex(dossier):
     return Modele3D(dossier)
 
 
+def _modele_opencv(dossier):
+    """Modèle OpenCV d'un dossier CV_<n> (voir interface_gonflement/opencv_stereo.py)."""
+    try:
+        from interface_gonflement.opencv_stereo import ModeleOpenCV
+    except ImportError:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "interface_gonflement"))
+        from opencv_stereo import ModeleOpenCV
+    return ModeleOpenCV(dossier)
+
+
 class Detect3D:
     """Coordonnées 3D de toutes les taches, pour toutes les images."""
 
     # méthode : (sous-dossier de l'étalonnage, fichiers de constantes, degré par défaut)
     METHODES = {
         "StereoComplex": ("SC_{}", ("model.json", "repere_mire.npz", "weights.npz"), 10),
+        "OpenCV":   ("CV_{}", ("opencv_stereo.npz",), 5),
         "Lagrange": ("Lpform_{}", ("L_constants.npy",), 4),
         "Soloff":   ("Spform_{}", ("S_constants0.npy", "S_constants.npy"), 555),
         "Zernike":  ("nZ_{}",     ("A_Zernike.npy",), 12),
@@ -251,6 +262,8 @@ class Detect3D:
         print(f"Étalonnage {self.methode} : {d}")
         if self.methode == "StereoComplex":     # modèle de rayons + passage au repère de la mire
             return [_modele_stereocomplex(d)]
+        if self.methode == "OpenCV":            # sténopé + distorsion, pose dans le repère de Pycaso
+            return [_modele_opencv(d)]
         constantes = [np.load(d / f) for f in self.METHODES[self.methode][1]]
         if self.methode == "Zernike":
             constantes.append(self.taille_cameras(d))
@@ -267,7 +280,7 @@ class Detect3D:
 
     def identifier(self, gauche, droite, constantes):
         """Points 3D (x, y, z) des taches d'une image."""
-        if self.methode == "StereoComplex":
+        if self.methode in ("StereoComplex", "OpenCV"):
             (modele,) = constantes
             return modele.triangulation(gauche, droite)
         if self.methode == "Lagrange":

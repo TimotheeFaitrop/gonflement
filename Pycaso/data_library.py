@@ -23,6 +23,59 @@ except ImportError:
 import numpy as np
 import cv2
 
+# Méthode de localisation des coins de la mire pour la calibration Pycaso :
+#   "hessienne" : historique de Pycaso (complete_missing_points : barycentre des zones hessiennes).
+#                 ATTENTION : renumérote les coins en transposant la grille (repère de Pycaso en
+#                 miroir de celui de StereoComplex / OpenCV) et localise moins précisément.
+#   "charuco"   : coins ChArUco d'OpenCV tels quels (coins non détectés = NaN).
+#   "ray2d"     : coins ChArUco nettoyés et complétés par un modèle de rayons 2D (coins_ray2d.py) :
+#                 coins aberrants remplacés, coins manquants reconstruits.
+METHODES_COINS = ("hessienne", "charuco", "ray2d")
+METHODE_COINS = "hessienne"
+
+
+def _plateau_charuco(ncx, ncy, sqr):
+    """Mire ChArUco identique à celle de calibrate() (format « ancien » / legacy)."""
+    mrk = sqr / 2
+    if hasattr(cv2.aruco, "CharucoBoard") and not hasattr(cv2.aruco, "CharucoBoard_create"):
+        dico = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_6X6_250)
+        board = cv2.aruco.CharucoBoard((ncx, ncy), sqr, mrk, dico)
+        if hasattr(board, "setLegacyPattern"):
+            board.setLegacyPattern(True)
+        return board
+    if hasattr(cv2.aruco, "getPredefinedDictionary"):
+        dico = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_6X6_250)
+    else:
+        dico = cv2.aruco.Dictionary_get(cv2.aruco.DICT_6X6_250)
+    try:
+        board = cv2.aruco.CharucoBoard((ncx, ncy), sqr, mrk, dico)
+        if hasattr(board, "setLegacyPattern"):
+            board.setLegacyPattern(True)
+    except Exception:
+        board = cv2.aruco.CharucoBoard_create(ncx, ncy, sqr, mrk, dico)
+    return board
+
+
+def coins_sans_hessienne(corners_list, im, ncx=16, ncy=12, sqr=0.3, methode="ray2d"):
+    """Coins (nombre de coins, 3) = colonne, ligne, numéro OpenCV, à partir des coins ChArUco
+    détectés par calibrate() ; NaN pour un coin absent. methode : "charuco" ou "ray2d"."""
+    n = (ncx - 1) * (ncy - 1)
+    out = np.full((n, 3), np.nan)
+    out[:, 2] = np.arange(n)
+    c = np.asarray(corners_list, dtype=float).reshape(-1, 3)
+    ids = c[:, 2].astype(int)
+    if methode == "charuco":
+        out[ids, :2] = c[:, :2]
+        return out
+    try:
+        import coins_ray2d
+    except ImportError:
+        from Pycaso import coins_ray2d
+    img = cv2.imread(im, cv2.IMREAD_GRAYSCALE)
+    board = _plateau_charuco(ncx, ncy, sqr)
+    return coins_ray2d.coins_image(img, board, c[:, :2], ids, verbose=True)
+
+
 def calibrate(im : str ,
               ncx : int = 16,
               ncy : int = 12,
@@ -126,9 +179,12 @@ def calibrate(im : str ,
 
     if pts and chcorners is not None and chids is not None:
         print(f"{pts} Charuco corners detected")
+        # (N, 1, 2) ou (N, 2) selon la version d'OpenCV
+        chcorners = np.asarray(chcorners).reshape(-1, 2)
+        chids = np.asarray(chids).reshape(-1)
         for i in range(len(chcorners)):
-            x, y = chcorners[i][0]
-            corners_list.append([x, y, int(chids[i][0])])
+            x, y = chcorners[i]
+            corners_list.append([x, y, int(chids[i])])
     else:
         print("No Charuco corners detected")
         corners_list = [False]
@@ -209,7 +265,7 @@ def complete_missing_points (corners_list : np.ndarray,
     # Recreate the function numpy.delete for cupy
     def delete_arr (arr0, obj, axis) :
         nxarr, nyarr = arr0.shape
-        obj = int(obj)
+        obj = int(np.asarray(obj).ravel()[0])     # numpy ≥ 2 : tableau à 1 élément
         if axis == 0 :
             arr1 = arr0[:obj]
             arr2 = arr0[obj+1:]
@@ -242,8 +298,8 @@ def complete_missing_points (corners_list : np.ndarray,
         yAB = yB - yA
         CAB = columnB - columnA
         LAB = lineB - lineA
-        dP = math.sqrt(xAB**2 + yAB**2)
-        l = dP / math.sqrt(CAB**2 + LAB**2)
+        dP = math.sqrt(float(np.ravel(xAB**2 + yAB**2)[0]))
+        l = dP / math.sqrt(float(np.ravel(CAB**2 + LAB**2)[0]))
         if tuple(int(v) for v in cv2.__version__.split('.')[:2]) >= (4, 6):
             Lx = (yAB-LAB*xAB/CAB)/(-CAB-LAB**2/CAB)
             Cy = -Lx
@@ -583,7 +639,10 @@ def NAN_calibration_model (Images : list ,
                                       ncy = ncy,
                                       sqr = sqr)
         nb_pts[i] = pts
-        if any (corners_list) :
+        if any (corners_list) and METHODE_COINS != "hessienne" :
+            corners_list = coins_sans_hessienne(corners_list, im, ncx = ncx, ncy = ncy,
+                                                sqr = sqr, methode = METHODE_COINS)
+        elif any (corners_list) :
             corners_list = complete_missing_points(corners_list, 
                                                    im,
                                                    ncx = ncx,
@@ -666,6 +725,8 @@ def pattern_detection (cam1_folder : str = 'cam1_calibration',
     for i in range (len(Images_cam2)) :
         Images.append(Images_cam2[i])
     
+    if METHODE_COINS != "hessienne" :      # pas de mélange avec les coins d'une autre méthode
+        name = name + "_" + METHODE_COINS
     Save_all_X = str(saving_folder) + "/all_X_" + name + ".npy"
     Save_all_xth = str(saving_folder) + "/all_xth_" + name + ".npy"
     Save_nb_pts = str(saving_folder) + "/nb_pts_" + name + ".npy"
