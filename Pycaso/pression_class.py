@@ -37,6 +37,7 @@ Fichiers :
 """
 import glob
 import os
+import re
 import time
 import warnings
 from pathlib import Path
@@ -60,10 +61,10 @@ def _stats_lignes(v):
 
 
 def numero_image(chemin):
-    """Numéro de l'image, lu au début de son nom (000012_4.567.tiff -> 12)."""
+    """Numéro de l'image, lu au début de son nom (000012_4.567.tiff ou 000012.tif -> 12)."""
     try:
-        return int(os.path.basename(chemin).split("_")[0])
-    except ValueError:
+        return int(re.match(r"\d+", os.path.basename(chemin)).group())   # 000012_4.567.tiff, 000002.tif
+    except (ValueError, AttributeError):
         return 99999
 
 
@@ -117,17 +118,23 @@ class PressionUz:
                                             # None = la tache la plus proche du centre de la zone initiale
                  taille_grille=100,         # grille de la classe Deformation
                  interpolation_deformation="rbf",   # "rbf", "rbf_polynome" ou "griddata" ; voir Deformation
+                 rayon_moyenne=8.0,         # (mm, config. initiale) E et ε1, ε2 moyennés sur les nœuds à moins de
+                                            # ce rayon du point de mesure ; 0 = nœud seul (très sensible au bruit)
                  # --- Pôle du dôme (élongations et rayons de courbure en chaque point de la zone) ---
                  rayon_pole=10.0,           # (mm, config. initiale) taches autour du point de mesure servant à
                                             # ajuster la surface pour la courbure ; 0 = pas de λ, R, τ
                  epaisseur_initiale=2.0,    # h0 (mm) : contrainte au pôle τ = p R λ / (2 h0) ; None = non calculée
+                 loi_courbure=False,        # courbure moyenne κm remplacée, là où elle est incohérente, par la loi
+                                            # κm = κ0 + c·p^n ajustée sur toutes les images (voir _loi_courbure)
+                 pression_min_courbure=0.0, # (unité de pression) en dessous : κm toujours prise sur la loi
                  # --- Résultats ---
                  enregistrer_resultats=True,
                  enregistrer_figures=True,
                  afficher_figures=True,
                  # --- Graphes optionnels (non tracés par défaut) ---
                  graphe_lambda_zz=False,    # λzz = f(λxx), f(λyy) avec y = 1/x² (Lambda_zz.svg)
-                 graphe_pole=False):        # pression = f(λ1, λ2) et f(R) autour du point de mesure (Pole.svg)
+                 graphe_pole=False,         # pression = f(λ1, λ2) et f(R) autour du point de mesure (Pole.svg)
+                 graphe_courbure=False):    # courbure et pression au cours du temps, κm = f(p) (Courbure_temps.svg)
         self.dossier_essai = dossier_essai or Detect3D.chemin_par_defaut(time.strftime("%Y_%m_%d"))
         if source is None:
             dispo = Deformation(dossier_essai=self.dossier_essai, source="-").sources_disponibles()
@@ -161,12 +168,18 @@ class PressionUz:
         self.indice_point = None
         self.taille_grille = int(taille_grille)
         self.interpolation_deformation = interpolation_deformation
+        self.rayon_moyenne = float(rayon_moyenne)
+        if self.rayon_moyenne < 0:
+            raise ValueError("rayon_moyenne : rayon ≥ 0 attendu (mm)")
         self.rayon_pole = float(rayon_pole)
         if self.rayon_pole < 0:
             raise ValueError("rayon_pole : rayon ≥ 0 attendu (mm)")
         self.epaisseur_initiale = None if epaisseur_initiale is None else float(epaisseur_initiale)
         if self.epaisseur_initiale is not None and not self.epaisseur_initiale > 0:
             raise ValueError("epaisseur_initiale : épaisseur h0 > 0 attendue (mm)")
+        self.loi_courbure = bool(loi_courbure)
+        self.pression_min_courbure = float(pression_min_courbure or 0.0)
+        self.graphe_courbure = bool(graphe_courbure)
         self.enregistrer_resultats = enregistrer_resultats
         self.enregistrer_figures = enregistrer_figures
         self.afficher_figures = afficher_figures
@@ -407,14 +420,26 @@ class PressionUz:
         dist[~g["dedans"]] = np.inf                        # nœud hors du masque : NaN
         ic, jc = np.unravel_index(np.argmin(dist), dist.shape)
         centre = (float(g["X"][ic, jc]), float(g["Y"][ic, jc]))
+        # zone de moyenne : la dérivée en un seul nœud amplifie le bruit des taches (≈ bruit / pas des taches,
+        # soit ~1 % de déformation pour 0,02 mm de bruit) ; on moyenne C sur un petit disque autour du point
+        zone = g["dedans"] & (np.hypot(g["X"] - d.X[0, j], g["Y"] - d.Y[0, j]) <= self.rayon_moyenne)
+        zone[ic, jc] = True
+        print(f"E au point de mesure : moyenne sur {int(zone.sum())} nœud(s) à moins de {self.rayon_moyenne:g} mm")
         nb = len(d.X)
         E = np.full((nb, 3), np.nan)
+        self.eps_principales = np.full((nb, 2), np.nan)     # ε1 = λ1 − 1 ≥ ε2 = λ2 − 1 (dans le plan tangent)
         lignes = range(nb) if lignes is None else list(lignes)
         pole = self._preparer_pole(d, j, ic, jc, nb) if self.rayon_pole > 0 else None
         for i, k in enumerate(lignes):
             print(f"Déformation au point {j} : image {i + 1} / {len(lignes)}", end="\r")
             ch = d.calculer(k)
-            E[k] = np.diag(ch["E"][ic, jc])
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                Cm = np.nanmean(ch["C"][zone], axis=0)
+            E[k] = np.diag(0.5 * (Cm - np.eye(3)))
+            if np.isfinite(Cm[:2, :2]).all():
+                lam = np.sqrt(np.linalg.eigvalsh(Cm[:2, :2]))
+                self.eps_principales[k] = lam[1] - 1, lam[0] - 1
             if pole is not None:
                 self._calculer_pole(d, ch, k, pole)
         print()
@@ -570,6 +595,9 @@ class PressionUz:
 
         tout = {"image": numeros, "temps": temps, "pression": pression, "uz_max": uz_max,
                 "ecart_mesure": ecart, "Exx": E[:, 0], "Eyy": E[:, 1], "Ezz": E[:, 2],
+                "eps1": self.eps_principales[:, 0], "eps2": self.eps_principales[:, 1],
+                "lambda1": 1 + self.eps_principales[:, 0], "lambda2": 1 + self.eps_principales[:, 1],
+                "lambda_eq": np.sqrt((1 + self.eps_principales[:, 0]) * (1 + self.eps_principales[:, 1])),
                 "Ux": U[:, 0], "Uy": U[:, 1], "Uz": U[:, 2]}
         self.resultats = {k: v[garde] for k, v in tout.items()}      # seulement les images de la plage
         numeros, temps, pression, uz_max = (self.resultats[k] for k in ("image", "temps", "pression", "uz_max"))
@@ -607,9 +635,21 @@ class PressionUz:
         for cle in ("lambda_1", "lambda_2", "kappa_1", "kappa_2", "ecart_rms"):
             pole[cle] = pole[cle][garde]
         r = self.resultats
+        km = (pole["kappa_1"] + pole["kappa_2"]) / 2                           # 1/mm, > 0 pour un dôme
+        pole["kappa_m_brut"] = km.copy()
+        pole["incoherent"] = np.zeros(km.shape, dtype=bool)
+        pole["loi"] = None
+        if self.loi_courbure:
+            plat = np.zeros(len(km), dtype=bool)
+            if self.est_corrigee:
+                plat[0] = True                                  # état plat : courbure nulle, hors de la loi
+            km, pole["incoherent"], pole["loi"] = self._loi_courbure(r["pression"], km, plat)
+        pole["kappa_m"] = km
         with np.errstate(invalid="ignore", divide="ignore"):
-            km = (pole["kappa_1"] + pole["kappa_2"]) / 2
-            pole["R_moyen"] = 1 / np.abs(km)                                    # mm, rayon de la courbure moyenne
+            if self.loi_courbure:                               # κm ≤ 0 : pas de dôme, pas de rayon
+                pole["R_moyen"] = np.where(km > 0, 1 / km, np.nan)
+            else:
+                pole["R_moyen"] = 1 / np.abs(km)                                # mm, rayon de la courbure moyenne
             lam = np.sqrt(pole["lambda_1"] * pole["lambda_2"])
         pole["lambda_eq"] = lam
         nb_i, nb_n = pole["lambda_1"].shape
@@ -630,17 +670,88 @@ class PressionUz:
             pt = lambda cle: pole[cle][:, pole["i_point"]] if cle in pole else np.full(nb_i, np.nan)
             tab = np.column_stack((r["image"], r["temps"], r["pression"], pt("lambda_1"), pt("lambda_2"),
                                    pt("lambda_eq"), pt("kappa_1") * 1e3, pt("kappa_2") * 1e3, pt("R_moyen"),
-                                   pt("tau"), pt("sigma_cauchy")))
+                                   pt("tau"), pt("sigma_cauchy"), pt("kappa_m_brut") * 1e3, pt("kappa_m") * 1e3,
+                                   pt("incoherent").astype(int)))
             fichier = chemin_libre(self.dossier_sortie / "pole.txt")
-            np.savetxt(fichier, tab, fmt=["%d"] + ["%.6g"] * 10,
+            np.savetxt(fichier, tab, fmt=["%d"] + ["%.6g"] * 12 + ["%d"],
                        header=f"au point de mesure (tache {self.indice_point}, x = {self.centre[0]:.4g} mm, "
                               f"y = {self.centre[1]:.4g} mm) ; courbure : surface ajustée sur les taches à moins de "
                               f"{self.rayon_pole:g} mm (au moins {self.MIN_TACHES_COURBURE})\n"
                               f"image temps_s pression_{self.unite_pression} lambda_1 lambda_2 lambda_eq=sqrt(l1.l2) "
                               "kappa_1_1/m kappa_2_1/m R_moyen_mm=2/(k1+k2) "
                               f"tau_MPa=pR.lambda_eq/(2h0) sigma_MPa=pR.lambda_eq^2/(2h0) (h0 = "
-                              f"{self.epaisseur_initiale} mm)")
+                              f"{self.epaisseur_initiale} mm) kappa_m_brut_1/m kappa_m_retenue_1/m "
+                              "incoherent(1=remplacée par la loi)")
             print(f"Point de mesure : élongations, courbure et contrainte enregistrées dans {fichier}")
+
+    EXPOSANTS_LOI = np.linspace(0.15, 1.5, 28)   # exposants n essayés pour κm = κ0 + c·p^n
+    SEUIL_LOI = 3.0                               # écart à la loi au-delà duquel κm est incohérente (en écarts-types
+                                                  # robustes : 1,4826 × écart absolu médian)
+
+    def _loi_courbure(self, pression, km, plat):
+        """Remplace les courbures moyennes incohérentes par une loi κm = κ0 + c·p^n ajustée en chaque nœud.
+
+        La courbure du dôme dépend de la pression, pas du temps : la loi est donc ajustée en fonction de p (elle
+        vaut aussi à la décharge, à l'hystérésis près). κ0 = courbure au repos (membrane déjà bombée), n ≈ 1/3
+        pour une membrane initialement plane (solution de Hencky). Pour chaque exposant n essayé, κ0 et c (> 0)
+        sont obtenus par moindres carrés ; on garde le n qui ajuste le mieux. Les points écartés de plus de
+        SEUIL_LOI écarts-types robustes sont retirés et l'ajustement est refait, jusqu'à stabilité.
+
+        Incohérentes (remplacées par la loi) : κm ≤ 0 (pas de dôme), p < pression_min_courbure, points écartés,
+        et images où la surface n'a pas pu être ajustée. pression : (images,) ; km : (images, nœuds) ; plat :
+        (images,) état plat exclu. Renvoie (km corrigée, masque incohérent, loi au point de mesure ou None).
+        """
+        p = np.clip(np.asarray(pression, dtype=float), 0, None)
+        P = np.broadcast_to(p[:, None], km.shape)
+        avec_p = np.isfinite(P) & ~plat[:, None]
+        mesure = avec_p & np.isfinite(km)
+        garde = mesure & (P >= self.pression_min_courbure) & (km > 0)
+        nb_n = km.shape[1]
+        meilleur = {"n": np.full(nb_n, np.nan), "k0": np.full(nb_n, np.nan), "c": np.full(nb_n, np.nan)}
+        for _ in range(10):
+            sse_min = np.full(nb_n, np.inf)
+            w = garde.astype(float)
+            y = np.where(garde, km, 0.0)
+            S0 = w.sum(0)
+            for n in self.EXPOSANTS_LOI:
+                x = np.where(garde, P ** n, 0.0)
+                Sx, Sxx, Sy, Sxy = x.sum(0), (x * x).sum(0), y.sum(0), (x * y).sum(0)
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    det = S0 * Sxx - Sx ** 2
+                    c = (S0 * Sxy - Sx * Sy) / det
+                    k0 = (Sy - c * Sx) / S0
+                    sse = (np.where(garde, km - (k0 + c * np.where(garde, P ** n, 0.0)), 0.0) ** 2).sum(0)
+                mieux = (S0 >= 6) & (c > 0) & np.isfinite(sse) & (sse < sse_min)
+                sse_min[mieux] = sse[mieux]
+                for cle, v in (("n", n), ("k0", k0), ("c", c)):
+                    meilleur[cle][mieux] = np.broadcast_to(v, (nb_n,))[mieux]
+            with np.errstate(invalid="ignore"):
+                loi = meilleur["k0"] + meilleur["c"] * P ** meilleur["n"]
+                ecart = np.abs(km - loi)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                sigma = 1.4826 * np.nanmedian(np.where(garde, ecart, np.nan), axis=0)
+                sigma = np.fmax(sigma, 0.01 * np.nanmedian(np.where(garde, np.abs(loi), np.nan), axis=0))
+            nouveau = mesure & (P >= self.pression_min_courbure) & (km > 0) & (ecart <= self.SEUIL_LOI * sigma)
+            if np.array_equal(nouveau, garde):
+                break
+            garde = nouveau
+        ok_loi = np.isfinite(meilleur["n"])
+        incoherent = avec_p & ok_loi[None, :] & ~garde
+        km = np.where(incoherent, loi, km)
+        i = self.pole["i_point"]
+        info = None
+        if ok_loi[i]:
+            info = {"k0": float(meilleur["k0"][i]), "c": float(meilleur["c"][i]), "n": float(meilleur["n"][i])}
+            print(f"Loi de courbure au point de mesure : κm = {info['k0'] * 1e3:.3g} + {info['c'] * 1e3:.3g}·p^"
+                  f"{info['n']:.2f} (1/m, p en {self.unite_pression}) ; {int(incoherent[:, i].sum())} image(s) "
+                  f"sur {int(avec_p[:, i].sum())} remplacée(s) par la loi")
+        else:
+            print("⚠ Loi de courbure : ajustement impossible au point de mesure (trop peu d'images cohérentes) ; "
+                  "courbure brute gardée")
+        if not ok_loi.all():
+            print(f"   {int((~ok_loi).sum())} nœud(s) de la zone sans loi : courbure brute gardée")
+        return km, incoherent, info
 
     # ----- figures -----
 
@@ -693,6 +804,9 @@ class PressionUz:
         ax1.grid(alpha=0.3)
         self._finir_figure(fig, "Pression_Uz_temps.svg")
 
+        if self.graphe_courbure:                        # optionnel, avant τ = f(E)
+            self.tracer_courbure()
+
         # contrainte τ = f(E), τ et E au même point de mesure ; sans h0 : pression = f(E)
         pole = getattr(self, "pole", None)
         avec_tau = pole is not None and "tau" in pole
@@ -708,7 +822,7 @@ class PressionUz:
         for nom, couleur in (("Exx", "tab:blue"), ("Eyy", "tab:orange"), ("Ezz", "tab:green")):
             ok_e = np.isfinite(r[nom]) & np.isfinite(y) & sans_plat
             ax.plot(r[nom][ok_e], y[ok_e], "o-", ms=3, c=couleur, label=nom)
-        ax.set_xlabel("Déformation de Green-Lagrange E (au point de mesure)")
+        ax.set_xlabel(f"Déformation de Green-Lagrange E (au point de mesure, moyenne sur {self.rayon_moyenne:g} mm)")
         ax.set_ylabel(nom_y)
         ax.set_title(f"{Path(self.dossier_essai).name} - {self.source} : {quoi}, tache {self.indice_point} "
                      f"(x = {self.centre[0]:.3g} mm, y = {self.centre[1]:.3g} mm)"
@@ -716,6 +830,22 @@ class PressionUz:
                         if avec_tau else ""), fontsize=10)
         ax.grid(alpha=0.3); ax.legend(fontsize=10)
         self._finir_figure(fig, fichier)
+
+        # même ordonnée en fonction des élongations principales λ1, λ2 et de λeq = sqrt(λ1 λ2)
+        fig, ax = plt.subplots(figsize=(9, 6), layout="constrained")
+        for nom, couleur, etiquette in (("lambda1", "tab:blue", "λ1 (principale max)"),
+                                        ("lambda2", "tab:orange", "λ2 (principale min)"),
+                                        ("lambda_eq", "tab:purple", "λeq = √(λ1 λ2)")):
+            ok_e = np.isfinite(r[nom]) & np.isfinite(y) & sans_plat
+            ax.plot(r[nom][ok_e], y[ok_e], "o-", ms=3, c=couleur, label=etiquette)
+        ax.set_xlabel(f"Élongation λ dans le plan tangent (au point de mesure, moyenne sur {self.rayon_moyenne:g} mm)")
+        ax.set_ylabel(nom_y)
+        ax.set_title(f"{Path(self.dossier_essai).name} - {self.source} : {quoi.replace('(E)', '(λ)')}, tache "
+                     f"{self.indice_point} (x = {self.centre[0]:.3g} mm, y = {self.centre[1]:.3g} mm)"
+                     + (f"\nτ = p R λ / (2 h0) au même point, h0 = {self.epaisseur_initiale:g} mm"
+                        if avec_tau else ""), fontsize=10)
+        ax.grid(alpha=0.3); ax.legend(fontsize=10)
+        self._finir_figure(fig, fichier.replace("_E_", "_lambda_"))
 
         if self.graphe_lambda_zz:                       # graphes optionnels
             self.tracer_lambda()
@@ -767,6 +897,55 @@ class PressionUz:
         fig.suptitle(f"{Path(self.dossier_essai).name} - {self.source} : autour du point de mesure (tache "
                      f"{self.indice_point}), {zone}")
         self._finir_figure(fig, "Pole.svg")
+
+    def tracer_courbure(self):
+        """Courbure moyenne et pression au point de mesure au cours du temps, et κm = f(pression) avec la loi."""
+        if self.valeur_point("kappa_m") is None:
+            print("Graphe de courbure : courbure non calculée (rayon pour la courbure = 0)")
+            return
+        r = self.resultats
+        brut = self.valeur_point("kappa_m_brut") * 1e3                 # 1/mm -> 1/m
+        retenu = self.valeur_point("kappa_m") * 1e3
+        incoh = self.valeur_point("incoherent")
+        t, p = r["temps"], r["pression"]
+        ok = np.isfinite(t)
+        fig, (a1, a2) = plt.subplots(1, 2, figsize=(15, 5.5), layout="constrained",
+                                     gridspec_kw={"width_ratios": [1.6, 1]})
+        a1.plot(t[ok], brut[ok], ".", ms=4, c="0.6", label="κm mesurée")
+        if self.loi_courbure:
+            a1.plot(t[ok], retenu[ok], "-", lw=1.5, c="tab:green", label="κm retenue")
+            m = ok & incoh
+            a1.plot(t[m], brut[m], "x", ms=5, c="tab:red", label=f"incohérente ({int(m.sum())}) : remplacée par la loi")
+        a1.axhline(0, c="k", lw=0.6)
+        a1.set_xlabel("temps (s)"); a1.set_ylabel("courbure moyenne κm (1/m)")
+        a1.grid(alpha=0.3)
+        a3 = a1.twinx()
+        lp = a3.plot(t[ok], p[ok], "-", lw=1, c="tab:blue", alpha=0.7, label=f"pression ({self.unite_pression})")
+        a3.set_ylabel(f"Pression ({self.unite_pression})", color="tab:blue")
+        a3.tick_params(axis="y", colors="tab:blue")
+        lignes = [l for l in a1.get_lines() if not l.get_label().startswith("_")]
+        a1.legend(lignes + lp, [l.get_label() for l in lignes + lp], fontsize=8, loc="upper left")
+        a1.set_title("Courbure et pression au cours du temps", fontsize=10)
+
+        okp = np.isfinite(p)
+        a2.plot(p[okp], brut[okp], ".", ms=4, c="0.6", label="κm mesurée")
+        loi = self.pole.get("loi")
+        if self.loi_courbure:
+            m = okp & incoh
+            a2.plot(p[m], brut[m], "x", ms=5, c="tab:red", label="incohérente")
+        if loi:
+            pp = np.linspace(0, np.nanmax(p), 200)
+            a2.plot(pp, (loi["k0"] + loi["c"] * pp ** loi["n"]) * 1e3, "-", c="tab:green",
+                    label=f"loi κ0 + c·p^n (n = {loi['n']:.2f})")
+        if self.pression_min_courbure > 0:
+            a2.axvline(self.pression_min_courbure, c="0.4", ls="--", lw=0.8, label="pression min.")
+        a2.axhline(0, c="k", lw=0.6)
+        a2.set_xlabel(f"Pression ({self.unite_pression})"); a2.set_ylabel("courbure moyenne κm (1/m)")
+        a2.grid(alpha=0.3); a2.legend(fontsize=8)
+        a2.set_title("Courbure en fonction de la pression", fontsize=10)
+        fig.suptitle(f"{Path(self.dossier_essai).name} - {self.source} : courbure au point de mesure (tache "
+                     f"{self.indice_point}), surface ajustée sur {self.rayon_pole:g} mm")
+        self._finir_figure(fig, "Courbure_temps.svg")
 
     def tracer_contrainte(self):
         """Contrainte au point de mesure en fonction du temps : τ = p R λ / (2 h0) (et σ de Cauchy pour comparer)."""

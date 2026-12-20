@@ -45,11 +45,15 @@ class CourbureGUI:
         ("afficher_figures", "Afficher les figures à la fin"),
     ]
     AIDE_METHODE = {
-        "polynome": "polynôme lissant de degré total donné : surface lisse, conseillé pour la courbure",
+        "local": "surface du second degré ajustée en chaque point sur les taches à moins du rayon : conseillé",
+        "revolution": "surface de révolution, axe libre (incliné) : iso-courbures en cercles, ni concentriques ni centrés",
+        "axisymetrique": "profil de révolution, axe vertical : cercles concentriques (moyenne sur le tour)",
+        "polynome": "un seul polynôme pour tout le dôme : lisse tout d'un bloc (forme globale imposée)",
         "rbf_polynome": "RBF + polynôme (Deformation) : bien plus bruité, lissage fort (≥ 10) indispensable",
         "rbf": "RBF (Deformation, comme getdef.py) : bien plus bruité, lissage fort (≥ 10) indispensable",
     }
-    CENTRES = {"tache (choisie sur la photo)": "tache", "sommet du dôme (point le plus haut)": "sommet"}
+    CENTRES = {"axe de révolution ajusté (à chaque image)": "axe", "sommet du dôme (ajusté à chaque image)": "sommet",
+               "tache (choisie sur la photo)": "tache"}
     SENS = {"auto (dôme vers le haut)": None, "inverser": True, "garder": False}
     SEPARATEURS = {"virgule": ",", "point-virgule": ";", "tabulation": "\t", "espaces": ""}
     INTERPOLATIONS = {"linéaire (entre les 2 mesures qui encadrent)": "lineaire", "mesure la plus proche": "proche"}
@@ -71,6 +75,7 @@ class CourbureGUI:
             "taille_grille": tk.StringVar(value=str(c.taille_grille)),
             "methode": tk.StringVar(value=c.methode),
             "degre": tk.StringVar(value=str(c.degre)),
+            "rayon_local": tk.StringVar(value=f"{c.rayon_local:g}"),
             "fonction_rbf": tk.StringVar(value=c.fonction_rbf or ""),
             "lissage": tk.StringVar(value=f"{c.lissage:g}"),
             "masque": tk.StringVar(value=c.masque),
@@ -155,8 +160,14 @@ class CourbureGUI:
                           width=14)
         cb.bind("<<ComboboxSelected>>", self._maj_methode)
         self.lbl_methode = self._ligne(f, 1, "Méthode", cb)
-        self.e_degre = ttk.Entry(f, textvariable=self.v["degre"], width=10)
-        self._ligne(f, 2, "Degré du polynôme", self.e_degre, "6 à 10 en général ; trop haut = bruit, trop bas = lissé")
+        self.e_rayon_local = ttk.Entry(f, textvariable=self.v["rayon_local"], width=10)
+        ll = ttk.Frame(f)
+        self._ligne(f, 2, "Rayon local (mm)", self.e_rayon_local)
+        ll.grid(row=2, column=2, sticky="w", **pad)
+        ttk.Label(ll, text="local : grand = moins de bruit, plus lissé (5 à 10 mm) ;  degré du polynôme",
+                  foreground=_GRIS).grid(row=0, column=0, padx=(0, 4))
+        self.e_degre = ttk.Entry(ll, textvariable=self.v["degre"], width=6)
+        self.e_degre.grid(row=0, column=1)
         self.cb_fonction = ttk.Combobox(f, textvariable=self.v["fonction_rbf"], state="readonly", width=14)
         lr = ttk.Frame(f)
         self._ligne(f, 3, "Fonction radiale", self.cb_fonction)
@@ -173,7 +184,7 @@ class CourbureGUI:
         ttk.Label(lm, text="rayon").grid(row=0, column=0, padx=(0, 4))
         self.e_rayon = ttk.Entry(lm, textvariable=self.v["rayon_masque"], width=8)
         self.e_rayon.grid(row=0, column=1)
-        ttk.Label(lm, text="× demi-largeur de la zone initiale ; < 1 écarte le bord (mors)",
+        ttk.Label(lm, text="× demi-largeur de la zone initiale ; l'anneau du mors est retiré automatiquement",
                   foreground=_GRIS).grid(row=0, column=2, padx=(8, 0))
         cb = ttk.Combobox(f, textvariable=self.v["centre"], state="readonly", values=list(self.CENTRES), width=32)
         cb.bind("<<ComboboxSelected>>", self._maj_axe)
@@ -350,7 +361,8 @@ class CourbureGUI:
         """Active seulement les champs utiles pour la méthode et le masque choisis."""
         m = self.v["methode"].get()
         fonctions = self._fonctions_rbf.get(m, ())
-        self.e_degre.configure(state="normal" if m == "polynome" else "disabled")
+        self.e_degre.configure(state="normal" if m in ("polynome", "axisymetrique", "revolution") else "disabled")
+        self.e_rayon_local.configure(state="normal" if m == "local" else "disabled")
         self.cb_fonction.configure(values=list(fonctions), state="readonly" if fonctions else "disabled")
         if fonctions and self.v["fonction_rbf"].get() not in fonctions:
             self.v["fonction_rbf"].set(fonctions[0])
@@ -373,7 +385,9 @@ class CourbureGUI:
         self.b_axe.configure(state="normal" if tache else "disabled")
         txt = self.v["point_axe"].get().strip()
         if not tache:
-            texte = "point le plus haut de la surface lissée (décalé si la membrane est inclinée)"
+            texte = ("axe de la surface de révolution ajustée sur les taches, à chaque image"
+                     if self.CENTRES[self.v["centre"].get()] == "axe" else
+                     "point où la surface est horizontale dans le repère du mors (inclinaison retirée), à chaque image")
         elif not txt:
             texte = "automatique : tache la plus proche du centre de la zone initiale (comme le script 8)"
         else:
@@ -423,7 +437,8 @@ class CourbureGUI:
     def _on_ok(self):
         erreurs = []
         taille = self._nombre("taille_grille", "Taille de la grille", erreurs, int, 10, defaut=100)
-        degre = self._nombre("degre", "Degré du polynôme", erreurs, int, 2, defaut=8)
+        degre = self._nombre("degre", "Degré du polynôme", erreurs, int, 2, defaut=6)
+        rayon_local = self._nombre("rayon_local", "Rayon local", erreurs, float, 0, strict=True, defaut=5.0)
         lissage = self._nombre("lissage", "Lissage", erreurs, float, 0)
         rayon = self._nombre("rayon_masque", "Rayon du masque", erreurs, float, 0, strict=True, defaut=1.0)
         nb_iso = self._nombre("nb_isolignes", "Lignes iso-valeur", erreurs, int, 2, defaut=12)
@@ -473,8 +488,9 @@ class CourbureGUI:
         try:
             self.result = Courbure(dossier_essai=self.v["dossier_essai"].get().strip(),
                                    source=self.v["source"].get(),
-                                   taille_grille=taille, methode=m, degre=degre,
-                                   fonction_rbf=(self.v["fonction_rbf"].get() or None) if m != "polynome" else None,
+                                   taille_grille=taille, methode=m, degre=degre, rayon_local=rayon_local,
+                                   fonction_rbf=(self.v["fonction_rbf"].get() or None)
+                                   if m not in ("polynome", "local", "axisymetrique", "revolution") else None,
                                    lissage=lissage, masque=self.v["masque"].get(), rayon_masque=rayon,
                                    centre=self.CENTRES[self.v["centre"].get()],
                                    point_axe=int(self.v["point_axe"].get()) if self.v["point_axe"].get().strip()

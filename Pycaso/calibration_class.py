@@ -54,6 +54,18 @@ def _opencv_stereo():
     return opencv_stereo
 
 
+def _module_pycaso(nom):
+    """Module du dossier Pycaso (calibration_vues, renommage), quel que soit le dossier de lancement."""
+    import importlib
+    try:
+        return importlib.import_module(f"Pycaso.{nom}")
+    except ModuleNotFoundError as err:
+        if err.name != "Pycaso":
+            raise
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        return importlib.import_module(nom)
+
+
 class Calibration:
     """Calibration stéréo avec cinq méthodes interchangeables."""
 
@@ -64,10 +76,16 @@ class Calibration:
     METHODES_COINS = ("hessienne", "charuco", "ray2d")      # localisation des coins (Pycaso)
     FICHIER_COINS = "coins.json"            # méthode des coins, écrit dans le dossier de la calibration
 
-    # Mire ChArUco (fixe)
+    # Mire ChArUco de la halle CISIT (celle des plans z)
     NCX = 12      # nombre de carrés en x
     NCY = 12      # nombre de carrés en y
     SQR = 7.5     # taille d'un carré, en mm
+
+    # Origine des données : "CISIT" (halle, plans z + vues inclinées éventuelles, mire 12 × 12)
+    # ou "GC" (vues inclinées seules, mire 11 × 8 DICT_4X4_50, noms 003_L.tif / 00002_R.tif)
+    DONNEES = ("CISIT", "GC")
+    LIBELLES_DONNEES = {"CISIT": "données Halle CISIT", "GC": "données GC"}
+    METHODES_GC = ("OpenCV", "Lagrange", "Soloff", "Zernike")   # sans plans z ni z_list
 
     RESULTS_FOLDER = "results_calib"   # créé à côté du dossier des images
     DOSSIER_VUES_INCLINEES = "Vues_inclinees"   # à côté du dossier des images (comme le module 0)
@@ -81,9 +99,13 @@ class Calibration:
                  date=None,                 # pour les titres ; None = celle de hauteurs_calibration.txt
                  vues_inclinees=None,       # dossier des vues inclinées (StereoComplex), None = aucune
                  methode_coins="hessienne", # Pycaso : "hessienne" (historique), "charuco" ou "ray2d"
-                 rejet_aberrants=None):     # Lagrange / Zernike : rejet à k écarts robustes (None = aucun)
+                 rejet_aberrants=None,      # Lagrange / Zernike : rejet à k écarts robustes (None = aucun)
+                 donnees="CISIT"):          # "CISIT" ou "GC" (vues inclinées seules, voir DONNEES)
+        if donnees not in self.DONNEES:
+            raise ValueError(f"donnees : {', '.join(self.DONNEES)} (pas {donnees})")
+        self.donnees = donnees
         self.path_images = Path(path_images)
-        self.z_list = np.asarray(z_list)
+        self.z_list = np.asarray(z_list if z_list is not None else [])
         if date is None:
             date = (self.lire_hauteurs(path_images) or {}).get("date") or self.path_images.resolve().name
         self.date = date
@@ -91,6 +113,8 @@ class Calibration:
         self.right_subfolder = right_subfolder
         self.show_plot = show_plot
         self.vues_inclinees = Path(vues_inclinees) if vues_inclinees else None
+        if self.donnees == "GC" and self.vues_inclinees is None:
+            self.vues_inclinees = self.vues_gc_for(self.path_images)
         if methode_coins not in self.METHODES_COINS:
             raise ValueError(f"methode_coins : {', '.join(self.METHODES_COINS)} (pas {methode_coins})")
         self.methode_coins = methode_coins
@@ -109,6 +133,30 @@ class Calibration:
         """Dossier des vues inclinées proposé par défaut : .../calib -> .../Vues_inclinees
         (même emplacement que celui où le module 0 enregistre les vues)."""
         return Path(path_images).resolve().parent / Calibration.DOSSIER_VUES_INCLINEES
+
+    @staticmethod
+    def vues_gc_for(path_images):
+        """Données GC : dossier « Vues_inclinées » dans le dossier calib (ou à côté), sinon
+        calib/Vues_inclinées (pour le message d'erreur)."""
+        trouve = _module_pycaso("renommage").dossier_vues_inclinees(path_images)
+        return Path(trouve) if trouve else Path(path_images).resolve() / "Vues_inclinées"
+
+    @property
+    def mire(self):
+        """Paramètres de la mire selon l'origine des données (calibration_vues.MIRES)."""
+        return _module_pycaso("calibration_vues").MIRES[self.donnees]
+
+    def renommer_gc(self, appliquer=True):
+        """Données GC : trie les vues NNN_L.tif / NNN_R.tif dans video_extenso_left / _right en
+        vue_NNN.tif (Pycaso/renommage.py). Renvoie le résumé (texte) ; appliquer=False : simulation."""
+        rn = _module_pycaso("renommage")
+        if not self.vues_inclinees or not self.vues_inclinees.is_dir():
+            return f"Dossier des vues inclinées introuvable : {self.vues_inclinees}"
+        plan = rn.plan_renommage(self.vues_inclinees, "vues")
+        texte = rn.resume(plan)
+        if appliquer and plan["deplacements"]:
+            rn.renommer_vues_gc(self.vues_inclinees)
+        return texte
 
     @classmethod
     def paires_vues_inclinees(cls, dossier, left_subfolder="video_extenso_left",
@@ -130,7 +178,7 @@ class Calibration:
     def from_params(cls, params):
         """Construit l'objet à partir du dictionnaire renvoyé par l'interface."""
         keys = ("path_images", "z_list", "show_plot", "date", "vues_inclinees", "methode_coins",
-                "rejet_aberrants")
+                "rejet_aberrants", "donnees")
         return cls(**{k: params[k] for k in keys if k in params})
 
     @staticmethod
@@ -201,7 +249,9 @@ class Calibration:
             detail += f", coins {self.methode_coins}"
             if self.rejet_aberrants and method != "Soloff":
                 detail += f", rejet à {self.rejet_aberrants:g} écarts robustes"
-        if method in self.METHODES_VUES_INCLINEES and self.vues_inclinees:
+        if self.donnees == "GC":
+            detail += f", données GC (vues inclinées seules, mire {self.mire['ncx']} × {self.mire['ncy']})"
+        if (method in self.METHODES_VUES_INCLINEES or self.donnees == "GC") and self.vues_inclinees:
             n, _ = self.paires_vues_inclinees(self.vues_inclinees, self.left_subfolder,
                                               self.right_subfolder)
             detail += f", {len(n)} vues inclinées ({self.vues_inclinees})"
@@ -217,6 +267,8 @@ class Calibration:
         Appelée par l'interface avant de fermer la fenêtre, et au début de run().
         """
         erreurs, avertissements = [], []
+        if self.donnees == "GC":
+            return self._verifier_gc(method, pform)
         if method is not None and method not in self.METHODS:
             erreurs.append(f"Méthode inconnue : {method}")
         if method == "Soloff" and pform is not None and str(pform) not in \
@@ -257,6 +309,40 @@ class Calibration:
                                           "caméra : ignorée(s)")
         return erreurs, avertissements
 
+    def _verifier_gc(self, method, pform):
+        """Données GC : pas de plans z ; il faut des vues inclinées (déjà triées, ou au format
+        NNN_L.tif / NNN_R.tif, triées au lancement)."""
+        erreurs, avertissements = [], []
+        if method is not None and method not in self.METHODES_GC:
+            erreurs.append(f"Données GC : méthode parmi {', '.join(self.METHODES_GC)} (pas {method})")
+        if method == "Soloff" and pform is not None and str(pform) not in \
+                ("111", "221", "222", "332", "333", "443", "444", "554", "555"):
+            erreurs.append(f"Forme Soloff invalide : {pform}")
+        elif method == "OpenCV" and pform is not None and int(pform) not in self.DEGRES_OPENCV:
+            erreurs.append(f"OpenCV : coefficients de distorsion parmi {self.DEGRES_OPENCV} (pas {pform})")
+        elif pform is not None and method != "Soloff" and int(pform) < 1:
+            erreurs.append(f"Degré invalide : {pform}")
+        if not self.vues_inclinees or not self.vues_inclinees.is_dir():
+            erreurs.append(f"Dossier des vues inclinées introuvable : {self.vues_inclinees}")
+            return erreurs, avertissements
+        rn = _module_pycaso("renommage")
+        plan = rn.plan_renommage(self.vues_inclinees, "vues")
+        if plan["conflits"]:
+            erreurs.append("Renommage impossible (fichiers déjà présents) : "
+                           + ", ".join(map(str, plan["conflits"][:5])))
+        paires, seules = self.paires_vues_inclinees(self.vues_inclinees, self.left_subfolder,
+                                                    self.right_subfolder)
+        n = len(paires) + len(plan["deplacements"]) // 2
+        if n == 0:
+            erreurs.append(f"Aucune paire de vues (NNN_L.tif / NNN_R.tif ou video_extenso_left / _right) "
+                           f"dans {self.vues_inclinees}")
+        elif n < 6:
+            erreurs.append(f"{n} paire(s) de vues : il en faut au moins 6")
+        if plan["sans_paire"] or seules:
+            avertissements.append(f"{len(plan['sans_paire']) + seules} vue(s) sans partenaire de l'autre "
+                                  "caméra : ignorée(s)")
+        return erreurs, avertissements
+
     # ----- préparation des données -----
 
     def move_metadata(self):
@@ -286,6 +372,10 @@ class Calibration:
         if erreurs:
             raise FileNotFoundError("Calibration impossible :\n  " + "\n  ".join(erreurs))
         print(f"\n{self.date}\n#####\n{method} - début de la calibration\n#####")
+        if self.donnees == "GC":
+            res = self.calibration_gc(method, pform)
+            self.noter_calcul(method, pform, iterations)
+            return res
         res = {"StereoComplex": self.stereocomplex, "OpenCV": self.opencv, "Lagrange": self.lagrange, "Soloff": self.soloff,
                "Zernike": self.zernike}[method](pform, iterations)
         self.noter_calcul(method, pform, iterations)
@@ -354,6 +444,31 @@ class Calibration:
         np.save(out / "A_Zernike.npy", A)
         self._plot_and_save_3d(out, "Zernike")
         return A
+
+    def calibration_gc(self, method, pform):
+        """Données GC : calibration sur les vues inclinées seules (Pycaso/calibration_vues.py).
+        OpenCV : sténopé + distorsion (results_calib/CV_<degré>/opencv_stereo.npz) ;
+        Lagrange / Soloff / Zernike : ajustés sur les coins 3D placés par OpenCV (mêmes fichiers
+        de constantes que la calibration par plans z)."""
+        cvu = _module_pycaso("calibration_vues")
+        print(f"Données GC : mire {self.mire['ncx']} × {self.mire['ncy']} carrés de {self.mire['sqr']} mm "
+              f"({self.mire['dico']}) ; vues inclinées : {self.vues_inclinees}", flush=True)
+        print(self.renommer_gc(), flush=True)
+        sous = (self.left_subfolder, self.right_subfolder)
+        if method == "OpenCV":
+            bilan, _ = cvu.calibrer_opencv(self.vues_inclinees, self._prepare(f"CV_{pform}"), int(pform),
+                                           self.mire, sous_dossiers=sous)
+            return bilan
+        tag = {"Lagrange": f"Lpform_{pform}", "Soloff": f"Spform_{pform}", "Zernike": f"nZ_{pform}"}[method]
+        out = self._prepare(tag)
+        res = cvu.calibrer_pycaso(method, pform, self.vues_inclinees, out, self.mire,
+                                  rejet_aberrants=self.rejet_aberrants, sous_dossiers=sous)
+        import json                     # coins.json : repère direct (lu par comparer_calibrations)
+        (out / self.FICHIER_COINS).write_text(json.dumps(
+            {"methode_coins": "opencv_vues_GC", "rejet_aberrants": self.rejet_aberrants,
+             "repere_miroir": False}, indent=1), encoding="utf-8")
+        self._plot_and_save_3d(out, method)
+        return res
 
     # ----- helpers internes -----
 

@@ -5,6 +5,12 @@ Usage depuis un script placé à côté du dossier Pycaso/ :
     run_coord_gui()
 
 Les valeurs proposées au départ sont les valeurs par défaut de DetectionSpots.__init__.
+
+Origine des données (boutons radio de la carte « Essai ») :
+  - « données Halle CISIT » (par défaut) : images déjà dans video_extenso_left / _right ;
+  - « données GC » : images NNN_L.tif / NNN_R.tif (ex. 003_L.tif, 00002_R.tif) dans le dossier
+    choisi, triées au lancement dans video_extenso_left / _right et renommées 000003.tif
+    (Pycaso/renommage.py, après confirmation ; journal renommage_GC.txt pour revenir en arrière).
 """
 
 import glob
@@ -18,6 +24,9 @@ from tkinter import ttk, messagebox, filedialog
 from Pycaso.detection_spots_general import DetectionSpots
 from Pycaso.detection_spots_appariemment import AppariementStereo
 from Pycaso.style_gui import Style
+from Pycaso import renommage
+
+DONNEES = {"CISIT": "données Halle CISIT", "GC": "données GC"}
 
 
 # dossier où l'on cherche les essais et où l'explorateur « … » commence (../../Expériences)
@@ -93,6 +102,7 @@ class DetectionSpotsGUI:
         for k in ("dossier_mesure", "l_pform"):
             self.v[k].trace_add("write", self._maj_essai)
         self.v["utiliser_etalonnage"].trace_add("write", self._maj_mode)
+        self.v["donnees"].trace_add("write", self._maj_essai)
         self.v["modele_recalage"].trace_add("write", self._maj_aide_modele)
         self.v["max_images_a_considerer"].trace_add("write", self._maj_nb_images)
         self._maj_mode()
@@ -161,6 +171,7 @@ class DetectionSpotsGUI:
         self.v["utiliser_etalonnage"] = tk.BooleanVar(value=bool(defaut.utiliser_etalonnage))
         self.v["seuils_recalage"] = tk.StringVar(value=" ".join(f"{s:g}" for s in defaut.seuils_recalage))
         self.v["modele_recalage"] = tk.StringVar(value=defaut.modele_recalage)
+        self.v["donnees"] = tk.StringVar(value="CISIT")
 
     def _carte(self, parent, titre, ligne, colonne, columnspan=1):
         """Carte blanche avec liseré bleu et titre ; renvoie le cadre intérieur (grille)."""
@@ -215,6 +226,12 @@ class DetectionSpotsGUI:
 
         # --- Essai (pleine largeur) ---
         f = self._carte(corps, "Essai", 0, 0, columnspan=2)
+        ttk.Label(f, text="Origine des données").grid(row=1, column=0, sticky="w", padx=(0, 12), pady=4)
+        radios = ttk.Frame(f, style="Carte.TFrame")
+        radios.grid(row=1, column=1, columnspan=2, sticky="w", pady=4)
+        for i, (cle, lib) in enumerate(DONNEES.items()):
+            ttk.Radiobutton(radios, text=lib, value=cle, variable=self.v["donnees"]).grid(
+                row=0, column=i, sticky="w", padx=(0, 18))
         ttk.Label(f, text="Dossier de l'essai").grid(row=2, column=0, sticky="w", padx=(0, 12), pady=4)
         ligne = ttk.Frame(f, style="Carte.TFrame")
         ligne.grid(row=2, column=1, columnspan=2, sticky="ew", pady=4)
@@ -361,11 +378,32 @@ class DetectionSpotsGUI:
                     degres.add(int(r.group(1)))
         return sorted(degres)
 
+    def _plan_gc(self):
+        """Plan de renommage des images GC du dossier choisi (None si CISIT ou dossier absent)."""
+        d = self._essai_courant().dossier_images
+        if self.v["donnees"].get() != "GC" or not os.path.isdir(d):
+            return None
+        return renommage.plan_renommage(d, "essai")
+
     def _maj_essai(self, *_):
         essai = self._essai_courant()
         d = essai.dossier_images
         ok = all(os.path.isdir(d + f"video_extenso_{c}") for c in ("left", "right"))
-        if ok:
+        plan = self._plan_gc()
+        if plan and plan["conflits"]:
+            self._etat(self.lbl_dossier, f"✘  données GC : {len(plan['conflits'])} fichier(s) final(aux) "
+                                         "existe(nt) déjà, renommage impossible", "err")
+        elif plan and plan["deplacements"]:
+            n = len(plan["deplacements"])
+            texte = (f"✔  données GC : {n} image(s) NNN_L / NNN_R à trier dans video_extenso_left / _right "
+                     "(au lancement)")
+            if plan["sans_paire"]:
+                texte += f" ; ⚠ {len(plan['sans_paire'])} numéro(s) d'un seul côté"
+            self._etat(self.lbl_dossier, texte, "avert" if plan["sans_paire"] else "ok")
+        elif self.v["donnees"].get() == "GC" and not ok:
+            self._etat(self.lbl_dossier, "✘  données GC : aucune image NNN_L.tif / NNN_R.tif ni "
+                                         "video_extenso_left / _right dans ce dossier", "err")
+        elif ok:
             self._etat(self.lbl_dossier, "✔  video_extenso_left et video_extenso_right trouvés", "ok")
         else:
             self._etat(self.lbl_dossier, "✘  video_extenso_left / video_extenso_right introuvables", "err")
@@ -435,6 +473,19 @@ class DetectionSpotsGUI:
                 erreurs.append("Les valeurs de suivi doivent être positives")
             if calib and (params["rayon_recherche"] <= 0 or params["tolerance_plan"] <= 0):
                 erreurs.append("Le rayon et la tolérance doivent être positifs")
+        plan = self._plan_gc()
+        if not erreurs and plan and plan["conflits"]:
+            erreurs.append("Données GC : renommage impossible, fichier(s) déjà présent(s) :\n  "
+                           + "\n  ".join(map(str, plan["conflits"][:10])))
+        if not erreurs and plan and plan["deplacements"]:
+            if not messagebox.askyesno(
+                    "Renommage des images GC",
+                    renommage.resume(plan) + f"\n\nDossier : {self._essai_courant().dossier_images}\n"
+                    "Les fichiers seront déplacés et renommés (000003.tif) ; le journal renommage_GC.txt "
+                    "permet de revenir en arrière.\n\nContinuer ?", parent=self.root):
+                return
+            renommage.renommer_essai_gc(self._essai_courant().dossier_images)
+            self._maj_essai()
         if not erreurs:                      # fichiers nécessaires : vérifiés avant de fermer la fenêtre
             erreurs = DetectionSpots(**params).verifier()
         if erreurs:

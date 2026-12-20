@@ -11,6 +11,13 @@ ce dossier est choisi. Elles restent modifiables à la main.
 Vues inclinées (StereoComplex et OpenCV) : paires d'images de la mire tenue inclinée / tournée,
 ajoutées au calcul comme dans le module 0. Le dossier proposé est <essai>/Vues_inclinees, à côté
 du dossier des images (là où le module 0 les enregistre) ; un autre dossier peut être choisi.
+
+Origine des données (boutons radio en haut de la fenêtre) :
+  - « données Halle CISIT » (par défaut) : plans z + vues inclinées éventuelles, mire 12 × 12 ;
+  - « données GC » : vues inclinées seules (pas de plans z ni de z_list), mire ChArUco 11 × 8
+    (DICT_4X4_50, carrés de 7.5 mm). Méthodes : OpenCV, Lagrange, Soloff, Zernike (ajustés sur les
+    coins 3D placés par OpenCV). Les vues NNN_L.tif / NNN_R.tif du dossier calib/Vues_inclinées sont
+    triées au lancement dans video_extenso_left / _right (Pycaso/renommage.py, après confirmation).
 """
 
 import os
@@ -19,10 +26,10 @@ from pathlib import Path
 from tkinter import ttk, filedialog, messagebox
 
 try:  # import depuis un script extérieur : from Pycaso.calibration_gui import ...
-    from .calibration_class import Calibration
+    from .calibration_class import Calibration, _module_pycaso
     from .style_gui import Style
 except ImportError:  # exécution directe : python calibration_gui.py
-    from calibration_class import Calibration
+    from calibration_class import Calibration, _module_pycaso
     from style_gui import Style
 
 SOLOFF_FORMS = ["111", "221", "222", "332", "333", "443", "444", "554", "555"]
@@ -74,6 +81,27 @@ def _nb_images(dossier):
     return res
 
 
+def _plan_gc(dossier_vues):
+    """Plan de renommage GC du dossier des vues (None si dossier absent)."""
+    if not dossier_vues or not Path(dossier_vues).is_dir():
+        return None
+    return _module_pycaso("renommage").plan_renommage(dossier_vues, "vues")
+
+
+def _texte_mire(donnees):
+    m = _module_pycaso("calibration_vues").MIRES[donnees]
+    return (f"Mire ChArUco ({Calibration.LIBELLES_DONNEES[donnees]}) : {m['ncx']} × {m['ncy']} carrés "
+            f"de {m['sqr']:g} mm, dictionnaire {m['dico']}")
+
+
+def _etat_enfants(cadre, etat):
+    """Active / désactive les champs et boutons d'un cadre (récursivement)."""
+    for w in cadre.winfo_children():
+        if isinstance(w, (ttk.Entry, ttk.Button, ttk.Checkbutton, ttk.Spinbox)):
+            w.configure(state=etat)
+        _etat_enfants(w, etat)
+
+
 def ask_parameters(path_images=None):
     """Ouvre la fenêtre et renvoie un dict de paramètres, ou None si annulé.
 
@@ -100,11 +128,24 @@ def ask_parameters(path_images=None):
         "rejet_aberrants": tk.StringVar(value="5"),
         "use_vues": tk.BooleanVar(value=True),
         "path_vues": tk.StringVar(value=""),
+        "donnees": tk.StringVar(value="CISIT"),
     }
+
+    def gc():
+        return v["donnees"].get() == "GC"
+
+    # --- Origine des données ---
+    f = ttk.LabelFrame(corps, text="Origine des données")
+    f.grid(row=0, column=0, sticky="ew", **pad)
+    for i, d in enumerate(Calibration.DONNEES):
+        ttk.Radiobutton(f, text=Calibration.LIBELLES_DONNEES[d], value=d, variable=v["donnees"]).grid(
+            row=0, column=i, sticky="w", **pad)
+    lbl_donnees = ttk.Label(f, foreground=Style.GRIS, wraplength=640, justify="left")
+    lbl_donnees.grid(row=1, column=0, columnspan=3, sticky="w", **pad)
 
     # --- Images ---
     f = ttk.LabelFrame(corps, text="Images de calibration")
-    f.grid(row=0, column=0, sticky="ew", **pad)
+    f.grid(row=1, column=0, sticky="ew", **pad)
     ttk.Label(f, text="Dossier des images").grid(row=0, column=0, sticky="w", **pad)
     ttk.Entry(f, textvariable=v["path_images"], width=60).grid(row=0, column=1, sticky="w", **pad)
     ttk.Button(f, text="…", width=3, command=lambda: _browse(root, v["path_images"])).grid(
@@ -117,7 +158,7 @@ def ask_parameters(path_images=None):
 
     # --- Méthode ---
     f = ttk.LabelFrame(corps, text="Méthode")
-    f.grid(row=1, column=0, sticky="ew", **pad)
+    f.grid(row=2, column=0, sticky="ew", **pad)
     ttk.Label(f, text="Méthode").grid(row=0, column=0, sticky="w", **pad)
     cb_method = ttk.Combobox(f, textvariable=v["method"], state="readonly",
                              values=list(METHOD_DEFAULTS), width=14)
@@ -149,20 +190,24 @@ def ask_parameters(path_images=None):
 
     def on_method_change(*_):
         m = v["method"].get()
+        if gc() and m not in Calibration.METHODES_GC:
+            m = "OpenCV"
+            v["method"].set(m)
         values, default, it = METHOD_DEFAULTS[m]
         cb_pform.configure(values=values, state="readonly" if m in ("Soloff", "OpenCV") else "normal")
         v["pform"].set(default)
         v["iterations"].set(it)
         lbl_pform.configure(text=LABELS_PFORM[m])
         sp_iter.configure(state="disabled" if m in SANS_ITERATIONS else "normal")
-        cb_coins.configure(state="readonly" if m in Calibration.METHODES_PYCASO else "disabled")
+        cb_coins.configure(state="readonly" if m in Calibration.METHODES_PYCASO and not gc() else "disabled")
         en_rejet.configure(state="normal" if m in ("Lagrange", "Zernike") else "disabled")
         update_vues()
     cb_method.bind("<<ComboboxSelected>>", on_method_change)
 
     # --- Plans z ---
     f = ttk.LabelFrame(corps, text="Plans z (mm)")
-    f.grid(row=2, column=0, sticky="ew", **pad)
+    cadre_z = f
+    f.grid(row=3, column=0, sticky="ew", **pad)
     f.columnconfigure(1, weight=1)
     lz = ttk.Frame(f)
     lz.grid(row=0, column=0, sticky="w", **pad)
@@ -184,6 +229,10 @@ def ask_parameters(path_images=None):
 
     def update_preview(*_):
         """Aperçu des plans, comparé au nombre de photos et au tableau du fichier."""
+        if gc():
+            z_preview.configure(text="Non utilisés : les données GC n'ont que des vues inclinées",
+                                foreground=Style.GRIS)
+            return
         try:
             z = build_z()
         except ValueError as err:
@@ -206,6 +255,9 @@ def ask_parameters(path_images=None):
     def lire_fichier(force=False):
         """Recopie dans les champs les hauteurs de hauteurs_calibration.txt (si le dossier a changé)."""
         dossier = v["path_images"].get().strip()
+        if gc():
+            lbl_fichier.configure(text="")
+            return
         if not force and dossier == etat["dossier_lu"]:
             return
         etat["dossier_lu"] = dossier
@@ -240,6 +292,9 @@ def ask_parameters(path_images=None):
         nb = _nb_images(p) if p else [None, None]
         if not p or not Path(p).is_dir():
             lbl_images.configure(text="✘ dossier introuvable", foreground=Style.ROUGE)
+        elif gc():
+            lbl_images.configure(text="Données GC : dossier calib contenant le dossier « Vues_inclinées » "
+                                      "(voir plus bas)", foreground=Style.GRIS)
         elif None in nb:
             manque = [s for s, n in zip(SOUS_DOSSIERS_CAMERAS, nb) if n is None]
             lbl_images.configure(text=f"✘ sous-dossier(s) absent(s) : {', '.join(manque)}", foreground=Style.ROUGE)
@@ -255,8 +310,8 @@ def ask_parameters(path_images=None):
         row=0, column=1, sticky="e", **pad)
 
     # --- Vues inclinées (StereoComplex) ---
-    f = ttk.LabelFrame(corps, text="Vues inclinées de la mire (StereoComplex, OpenCV)")
-    f.grid(row=3, column=0, sticky="ew", **pad)
+    f = ttk.LabelFrame(corps, text="Vues inclinées de la mire")
+    f.grid(row=4, column=0, sticky="ew", **pad)
     ttk.Label(f, foreground=Style.GRIS, wraplength=640, justify="left",
               text="Des plans tous parallèles (plateau en Z) contraignent mal la focale et la profondeur. "
                    "Les vues où la mire est inclinée / tournée (prises avec le module 0, bouton "
@@ -277,12 +332,39 @@ def ask_parameters(path_images=None):
     etat["vues_auto"] = ""          # dernier dossier proposé automatiquement
 
     def vues_actives():
-        return v["method"].get() in AVEC_VUES and v["use_vues"].get()
+        return gc() or (v["method"].get() in AVEC_VUES and v["use_vues"].get())
 
     def update_vues(*_):
         """État de la section et nombre de vues inclinées trouvées."""
         sc = v["method"].get() in AVEC_VUES
-        ck_vues.configure(state="normal" if sc else "disabled")
+        ck_vues.configure(state="normal" if sc and not gc() else "disabled")
+        if gc():
+            en_vues.configure(state="normal")
+            bt_vues.configure(state="normal")
+            d = v["path_vues"].get().strip()
+            plan = _plan_gc(d)
+            if plan is None:
+                lbl_vues.configure(text="✘ dossier des vues introuvable (données GC : vues obligatoires)",
+                                   foreground=Style.ROUGE)
+                return
+            paires, seules = Calibration.paires_vues_inclinees(d, *SOUS_DOSSIERS_CAMERAS)
+            a_trier = len(plan["deplacements"])
+            n = len(paires) + a_trier // 2
+            texte = f"✔ {n} paire(s) de vues"
+            couleur = Style.VERT if n >= 10 else Style.ORANGE
+            if a_trier:
+                texte += (f" ; {a_trier} image(s) NNN_L / NNN_R à trier dans video_extenso_left / _right "
+                          "(renommées au lancement)")
+            if n < 6:
+                texte, couleur = f"✘ {n} paire(s) de vues : il en faut au moins 6 (10 à 20 conseillées)", Style.ROUGE
+            if plan["conflits"]:
+                texte += f"\n✘ {len(plan['conflits'])} fichier(s) final(aux) existe(nt) déjà : renommage impossible"
+                couleur = Style.ROUGE
+            if plan["sans_paire"] or seules:
+                texte += f"\n⚠ {len(plan['sans_paire']) + seules} image(s) sans partenaire (ignorée(s))"
+                couleur = Style.ORANGE if couleur != Style.ROUGE else couleur
+            lbl_vues.configure(text=texte, foreground=couleur)
+            return
         etat_champ = "normal" if vues_actives() else "disabled"
         en_vues.configure(state=etat_champ)
         bt_vues.configure(state=etat_champ)
@@ -321,7 +403,7 @@ def ask_parameters(path_images=None):
         actuel = v["path_vues"].get().strip()
         if actuel and actuel != etat["vues_auto"]:
             return                                   # choisi à la main : on n'y touche pas
-        propose = Calibration.vues_inclinees_for(p)
+        propose = Calibration.vues_gc_for(p) if gc() else Calibration.vues_inclinees_for(p)
         # même forme que le dossier des images : absolu si celui-ci l'est, relatif sinon
         propose = str(propose) if os.path.isabs(os.path.expanduser(p)) else os.path.relpath(propose)
         etat["vues_auto"] = propose
@@ -334,9 +416,29 @@ def ask_parameters(path_images=None):
     update_path()
     update_vues()
 
+    def on_donnees_change(*_):
+        """Bascule CISIT / GC : méthodes proposées, plans z, vues, mire."""
+        if gc():
+            cb_method.configure(values=list(Calibration.METHODES_GC))
+            lbl_donnees.configure(text="Vues inclinées seules (pas de plans z) : méthodes OpenCV, Lagrange, "
+                                       "Soloff, Zernike. Les vues NNN_L.tif / NNN_R.tif de calib/Vues_inclinées "
+                                       "sont triées dans video_extenso_left / _right au lancement.")
+        else:
+            cb_method.configure(values=list(METHOD_DEFAULTS))
+            lbl_donnees.configure(text="Plans z du plateau (+ vues inclinées pour StereoComplex / OpenCV)")
+        _etat_enfants(cadre_z, "disabled" if gc() else "normal")
+        lbl_mire.configure(text=_texte_mire(v["donnees"].get()))
+        on_method_change()
+        proposer_vues()
+        etat["dossier_lu"] = None
+        update_path()
+        update_vues()
+
+    v["donnees"].trace_add("write", on_donnees_change)
+
     # --- Options ---
     f = ttk.LabelFrame(corps, text="Options")
-    f.grid(row=4, column=0, sticky="ew", **pad)
+    f.grid(row=5, column=0, sticky="ew", **pad)
     ttk.Checkbutton(f, text="Déplacer les metadata.csv vers le dossier parent",
                     variable=v["move_metadata"]).grid(row=1, column=0, sticky="w", **pad)
     ttk.Checkbutton(f, text="Afficher le nuage 3D à la fin",
@@ -345,7 +447,7 @@ def ask_parameters(path_images=None):
     # --- Boutons ---
     def on_ok():
         try:
-            z_list = build_z()
+            z_list = None if gc() else build_z()
             pform = int(v["pform"].get())
             iterations = int(v["iterations"].get())
             txt = v["rejet_aberrants"].get().strip().replace(",", ".")
@@ -357,15 +459,15 @@ def ask_parameters(path_images=None):
             return
         path = v["path_images"].get().strip()
         vues = v["path_vues"].get().strip() if vues_actives() else None
-        if vues and not Path(vues).is_dir():
+        if vues and not Path(vues).is_dir() and not gc():
             if not messagebox.askyesno(
                     "Vues inclinées", f"Dossier des vues inclinées introuvable :\n{vues}\n\n"
                                       "Lancer le calcul sur les seuls plans z ?", parent=root):
                 return
             vues = None
         # fichiers nécessaires : vérifiés ici, avant de fermer la fenêtre (pas après le lancement)
-        erreurs, avertissements = Calibration(path or ".", z_list, vues_inclinees=vues).verifier(
-            v["method"].get(), pform)
+        erreurs, avertissements = Calibration(path or ".", z_list, vues_inclinees=vues,
+                                              donnees=v["donnees"].get()).verifier(v["method"].get(), pform)
         if not path:
             erreurs.insert(0, "Dossier des images : à renseigner")
         if erreurs:
@@ -374,20 +476,30 @@ def ask_parameters(path_images=None):
         if avertissements and not messagebox.askyesno(
                 "Vérifier avant de lancer", "\n".join(avertissements) + "\n\nContinuer quand même ?", parent=root):
             return
+        plan = _plan_gc(vues) if gc() else None
+        if plan and plan["deplacements"] and not messagebox.askyesno(
+                "Renommage des vues GC",
+                _module_pycaso("renommage").resume(plan) + f"\n\nDossier : {vues}\n"
+                "Les fichiers seront déplacés et renommés (vue_NNN.tif) ; le journal renommage_GC.txt "
+                "permet de revenir en arrière.\n\nContinuer ?", parent=root):
+            return
         lu = etat["lu"]
         result.update(path_images=path, method=v["method"].get(), pform=pform, iterations=iterations,
                       z_list=z_list, move_metadata=v["move_metadata"].get(), show_plot=v["show_plot"].get(),
                       date=lu["date"] if lu else None, vues_inclinees=vues,
-                      methode_coins=v["methode_coins"].get(), rejet_aberrants=rejet or None)
+                      methode_coins=v["methode_coins"].get(), rejet_aberrants=rejet or None,
+                      donnees=v["donnees"].get())
         root.destroy()
 
-    # rappel de la mire utilisée (fixée dans calibration_class.py, non modifiable ici)
-    ttk.Label(corps, foreground=Style.GRIS,
-              text=f"Mire ChArUco : {Calibration.NCX} × {Calibration.NCY} carrés "
-                   f"de {Calibration.SQR} mm").grid(row=5, column=0, sticky="w", **pad)
+    # rappel de la mire utilisée (fixée par l'origine des données, non modifiable ici)
+    lbl_mire = ttk.Label(corps, foreground=Style.GRIS,
+              text=_texte_mire("CISIT"))
+    lbl_mire.grid(row=6, column=0, sticky="w", **pad)
+
+    on_donnees_change()
 
     fb = ttk.Frame(corps)
-    fb.grid(row=6, column=0, sticky="e", **pad)
+    fb.grid(row=7, column=0, sticky="e", **pad)
     ttk.Button(fb, text="Annuler", command=root.destroy).grid(row=0, column=0, **pad)
     ttk.Button(fb, text="Lancer la calibration", command=on_ok).grid(row=0, column=1, **pad)
     root.bind("<Return>", lambda _e: on_ok())
@@ -417,7 +529,8 @@ def run_calibration_gui(path_images=None):
         return None
 
     print("Paramètres :", {k: val for k, val in params.items() if k != "z_list"})
-    print("z_list :", params["z_list"])
+    print("Données :", Calibration.LIBELLES_DONNEES[params.get("donnees", "CISIT")])
+    print("z_list :", params["z_list"] if params["z_list"] is not None else "aucune (vues inclinées seules)")
 
     calib = Calibration.from_params(params)
     if params["move_metadata"]:

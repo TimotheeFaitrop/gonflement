@@ -184,6 +184,16 @@ class DetectionSpots:
     # ----- vérification avant le lancement -----
 
     @staticmethod
+    def nom_masque(dossier_cam, cote):
+        """Nom du masque de la caméra : maskL.tiff / maskR.tiff, ou la même chose en .tif s'il n'existe
+        qu'en .tif (les deux extensions sont lues de la même manière)."""
+        base = "maskL" if cote == "left" else "maskR"
+        for ext in (".tiff", ".tif", ".TIFF", ".TIF"):
+            if os.path.isfile(os.path.join(dossier_cam, base + ext)):
+                return base + ext
+        return base + ".tiff"
+
+    @staticmethod
     def images_camera(dossier_cam):
         """Images d'une caméra (fichiers dont le nom commence par un chiffre), triées par numéro."""
         return sorted((f for f in glob.glob(os.path.join(dossier_cam, "[0-9]*")) if os.path.isfile(f)),
@@ -210,7 +220,7 @@ class DetectionSpots:
                 continue
             if not self.images_camera(dossier_cam):
                 erreurs.append(f"Aucune image (nom commençant par un chiffre) dans {dossier_cam}")
-            masque = "maskL.tiff" if cote == "left" else "maskR.tiff"
+            masque = self.nom_masque(dossier_cam, cote)
             if not reprise and not os.path.isfile(dossier_cam + masque):
                 erreurs.append(f"Masque absent : {dossier_cam + masque}")
         return erreurs
@@ -275,8 +285,8 @@ class DetectionSpots:
             return (np.load(fichiers[0], allow_pickle=True).astype(float),
                     np.load(fichiers[1], allow_pickle=True).astype(float),
                     np.load(fichiers[2], allow_pickle=True).tolist())
-        masque = "maskL.tiff" if cote == "left" else "maskR.tiff"
         dossier_cam = f"{self.dossier_images}video_extenso_{cote}/"
+        masque = self.nom_masque(dossier_cam, cote)
         if not os.path.isfile(dossier_cam + masque):
             raise FileNotFoundError(f"Masque absent : {dossier_cam + masque}")
         print(f"\nCaméra {cote} : détection et suivi des taches")

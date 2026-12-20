@@ -94,25 +94,30 @@ def _images_dossier(d):
 
 
 class DetecteurCharuco:
-    """Détection des coins ChArUco, compatible avec l'ancienne (< 4.7) et la nouvelle API d'OpenCV."""
+    """Détection des coins ChArUco, compatible avec l'ancienne (< 4.7) et la nouvelle API d'OpenCV.
 
-    def __init__(self, legacy=True, ncx=NCX, ncy=NCY, sqr=SQR):
+    Par défaut la mire de la halle CISIT (12 × 12 carrés de 7,5 mm, DICT_6X6_250, marqueurs d'un
+    demi-carré) ; dico et marqueur (côté du marqueur / côté du carré) permettent une autre mire
+    (mire GC : 11 × 8, DICT_4X4_50, marqueur 0,75).
+    """
+
+    def __init__(self, legacy=True, ncx=NCX, ncy=NCY, sqr=SQR, dico="DICT_6X6_250", marqueur=0.5):
         self.ncx, self.ncy, self.sqr = ncx, ncy, sqr
         aruco = cv2.aruco
         self.nouvelle_api = hasattr(aruco, "CharucoDetector")
         if self.nouvelle_api:
-            self.dico = aruco.getPredefinedDictionary(aruco.DICT_6X6_250)
+            self.dico = aruco.getPredefinedDictionary(getattr(aruco, dico))
             self.params = aruco.DetectorParameters()
             self.params.adaptiveThreshWinSizeMax = 300
-            self.board = aruco.CharucoBoard((ncx, ncy), sqr, sqr / 2, self.dico)
+            self.board = aruco.CharucoBoard((ncx, ncy), sqr, sqr * marqueur, self.dico)
             if hasattr(self.board, "setLegacyPattern"):
                 self.board.setLegacyPattern(bool(legacy))
             self.det = aruco.CharucoDetector(self.board, detectorParams=self.params)
         else:                               # OpenCV ≤ 4.6 : mire toujours au format « ancien »
-            self.dico = aruco.Dictionary_get(aruco.DICT_6X6_250)
+            self.dico = aruco.Dictionary_get(getattr(aruco, dico))
             self.params = aruco.DetectorParameters_create()
             self.params.adaptiveThreshWinSizeMax = 300
-            self.board = aruco.CharucoBoard_create(ncx, ncy, sqr, sqr / 2, self.dico)
+            self.board = aruco.CharucoBoard_create(ncx, ncy, sqr, sqr * marqueur, self.dico)
 
     def coins(self, image):
         """{numéro de coin : (colonne, ligne)} d'une image (chemin ou tableau)."""

@@ -142,7 +142,11 @@ class Correction:
         return Path(trouves[0]) if trouves else None
 
     def masque(self, cote):
-        return self.dossier_camera(cote) / self.CAMERAS[cote][1]
+        """maskL.tiff / maskR.tiff (ou en .tif s'il n'existe qu'en .tif)."""
+        f = self.dossier_camera(cote) / self.CAMERAS[cote][1]
+        if not f.is_file() and f.with_suffix(".tif").is_file():
+            return f.with_suffix(".tif")
+        return f
 
     @staticmethod
     def infos_Lp(fichier):

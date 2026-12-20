@@ -75,6 +75,8 @@ class PressionGUI:
     GRAPHES_OPTIONNELS = [
         ("graphe_lambda_zz", "λzz en fonction de λxx et λyy, avec y = 1/x² (Lambda_zz.svg)"),
         ("graphe_pole", "Pression en fonction des élongations et du rayon de courbure au pôle (Pole.svg)"),
+        ("graphe_courbure", "Courbure et pression au cours du temps, courbure en fonction de la pression "
+                            "(Courbure_temps.svg)"),
     ]
     SENS = {"auto (dôme vers le haut)": None, "inverser": True, "garder": False}
     SEPARATEURS = {"virgule": ",", "point-virgule": ";", "tabulation": "\t", "espaces": ""}
@@ -115,6 +117,8 @@ class PressionGUI:
             "interpolation_deformation": tk.StringVar(value=p.interpolation_deformation),
             "rayon_pole": tk.StringVar(value=f"{p.rayon_pole:g}"),
             "epaisseur_initiale": tk.StringVar(value="" if p.epaisseur_initiale is None else f"{p.epaisseur_initiale:g}"),
+            "loi_courbure": tk.BooleanVar(value=p.loi_courbure),
+            "pression_min_courbure": tk.StringVar(value=f"{p.pression_min_courbure:g}"),
         }
         self.temps_photos = []
         self.plage = (None, None)                      # dernière plage choisie (proposée si on relance)
@@ -232,6 +236,11 @@ class PressionGUI:
         self._ligne(f, 4, "Épaisseur initiale h0 (mm)",
                     ttk.Entry(f, textvariable=self.v["epaisseur_initiale"], width=10),
                     "contrainte au point de mesure τ = p R λ / (2 h0) ; vide = non calculée")
+        ttk.Checkbutton(f, text="Corriger la courbure par une loi κm = κ0 + c·p^n (valeurs incohérentes remplacées)",
+                        variable=self.v["loi_courbure"]).grid(row=5, column=0, columnspan=3, sticky="w", **pad)
+        self._ligne(f, 6, "Pression min. pour la courbure",
+                    ttk.Entry(f, textvariable=self.v["pression_min_courbure"], width=10),
+                    "avec la loi : en dessous, la courbure est toujours prise sur la loi ; 0 = pas de seuil")
 
         # --- Résultats ---
         f = self._bloc("Résultats", 4)
@@ -415,6 +424,8 @@ class PressionGUI:
         rayon_pole = self._nombre("rayon_pole", "Rayon pour la courbure", erreurs, float, 0, defaut=0.0)
         h0 = (self._nombre("epaisseur_initiale", "Épaisseur initiale", erreurs, float, 1e-6, defaut=None)
               if self.v["epaisseur_initiale"].get().strip() else None)
+        p_min_k = self._nombre("pression_min_courbure", "Pression min. pour la courbure", erreurs, float, 0,
+                               defaut=0.0) if self.v["pression_min_courbure"].get().strip() else 0.0
         if h0 is not None and not rayon_pole > 0:
             erreurs.append("Contrainte : donner aussi un rayon pour la courbure > 0")
         debits = {}
@@ -450,6 +461,7 @@ class PressionGUI:
                                  else None,
                                  taille_grille=taille, rayon_pole=rayon_pole, epaisseur_initiale=h0,
                                  interpolation_deformation=self.v["interpolation_deformation"].get(),
+                                 loi_courbure=self.v["loi_courbure"].get(), pression_min_courbure=p_min_k,
                                  **{nom: self.v[nom].get() for nom, _ in self.CASES + self.GRAPHES_OPTIONNELS})
         # début et fin de l'expérience, choisis sur la courbe du capteur ; Annuler : retour aux paramètres
         plage = choisir_plage(self.root, self.result, *self.plage, temps_photos=self.temps_photos)

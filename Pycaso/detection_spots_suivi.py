@@ -4,6 +4,7 @@ Convention : px = ligne (vertical), py = colonne (horizontal), comme dans
 l'ancien CoordCa10 (fichiers all_pxl.npy, all_pyl.npy, ...).
 """
 import os
+import re
 import glob
 import numpy as np
 import matplotlib.pyplot as plt
@@ -117,10 +118,10 @@ class SuiviTaches:
 
     @staticmethod
     def numero_image(chemin):
-        """Numéro de l'image, lu au début de son nom (000012_4.567.tiff -> 12)."""
+        """Numéro de l'image, lu au début de son nom (000012_4.567.tiff ou 000012.tif -> 12)."""
         try:
-            return int(os.path.basename(chemin).split("_")[0])
-        except ValueError:
+            return int(re.match(r"\d+", os.path.basename(chemin)).group())   # 000012_4.567.tiff, 000002.tif
+        except (ValueError, AttributeError):
             return 99999
 
     @staticmethod
