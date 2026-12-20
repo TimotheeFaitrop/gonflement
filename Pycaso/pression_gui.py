@@ -121,6 +121,8 @@ class PressionGUI:
             "epaisseur_initiale": tk.StringVar(value="" if p.epaisseur_initiale is None else f"{p.epaisseur_initiale:g}"),
             "loi_courbure": tk.BooleanVar(value=p.loi_courbure),
             "pression_min_courbure": tk.StringVar(value=f"{p.pression_min_courbure:g}"),
+            "cache": tk.BooleanVar(value=p.cache),
+            "cache_essai_complet": tk.BooleanVar(value=p.cache_essai_complet),
         }
         self.temps_photos = []
         self.plage = (None, None)                      # dernière plage choisie (proposée si on relance)
@@ -243,6 +245,12 @@ class PressionGUI:
         self._ligne(f, 6, "Pression min. pour la courbure",
                     ttk.Entry(f, textvariable=self.v["pression_min_courbure"], width=10),
                     "avec la loi : en dessous, la courbure est toujours prise sur la loi ; 0 = pas de seuil")
+        ttk.Checkbutton(f, text="Réutiliser les calculs déjà faits pour ce point (cache, recalcul auto si réglages "
+                                "ou taches modifiés)",
+                        variable=self.v["cache"]).grid(row=7, column=0, columnspan=3, sticky="w", **pad)
+        ttk.Checkbutton(f, text="Au 1er calcul d'un point, calculer tout l'essai (toute plage de temps ensuite "
+                                "immédiate)",
+                        variable=self.v["cache_essai_complet"]).grid(row=8, column=0, columnspan=3, sticky="w", **pad)
 
         # --- Résultats ---
         f = self._bloc("Résultats", 4)
@@ -469,6 +477,7 @@ class PressionGUI:
                                  taille_grille=taille, rayon_pole=rayon_pole, epaisseur_initiale=h0,
                                  interpolation_deformation=self.v["interpolation_deformation"].get(),
                                  loi_courbure=self.v["loi_courbure"].get(), pression_min_courbure=p_min_k,
+                                 cache=self.v["cache"].get(), cache_essai_complet=self.v["cache_essai_complet"].get(),
                                  **{nom: self.v[nom].get() for nom, _ in self.CASES + self.GRAPHES_OPTIONNELS})
         # début et fin de l'expérience, choisis sur la courbe du capteur ; Annuler : retour aux paramètres
         plage = choisir_plage(self.root, self.result, *self.plage, temps_photos=self.temps_photos)

@@ -39,6 +39,7 @@ Fichiers :
     <essai>/pression/<source>/            pression_uz.txt (avec Exx, Eyy, Ezz au centre) et figures (sortie)
 """
 import glob
+import hashlib
 import os
 import re
 import time
@@ -133,6 +134,12 @@ class PressionUz:
                  loi_courbure=False,        # courbure moyenne κm remplacée, là où elle est incohérente, par la loi
                                             # κm = κ0 + c·p^n ajustée sur toutes les images (voir _loi_courbure)
                  pression_min_courbure=0.0, # (unité de pression) en dessous : κm toujours prise sur la loi
+                 # --- Cache des calculs au point de mesure (pression/<source>/cache/point_<tache>.npz) ---
+                 cache=True,                # réutiliser E, λ et courbures déjà calculés pour ce point ; recalcul
+                                            # automatique si les taches ou un réglage du calcul ont changé
+                 cache_essai_complet=True,  # au 1er calcul d'un point : toutes les images de l'essai (plus long
+                                            # une fois, puis toute plage de temps est immédiate) ; False = seulement
+                                            # les images de la plage, complétées au fil des lancements
                  # --- Résultats ---
                  enregistrer_resultats=True,
                  enregistrer_figures=True,
@@ -186,6 +193,8 @@ class PressionUz:
         self.loi_courbure = bool(loi_courbure)
         self.pression_min_courbure = float(pression_min_courbure or 0.0)
         self.graphe_courbure = bool(graphe_courbure)
+        self.cache = bool(cache)
+        self.cache_essai_complet = bool(cache_essai_complet)
         self.enregistrer_resultats = enregistrer_resultats
         self.enregistrer_figures = enregistrer_figures
         self.afficher_figures = afficher_figures
@@ -465,21 +474,99 @@ class PressionUz:
         self.eps_principales = np.full((nb, 2), np.nan)     # ε1 = λ1 − 1 ≥ ε2 = λ2 − 1 (dans le plan tangent)
         lignes = range(nb) if lignes is None else list(lignes)
         pole = self._preparer_pole(d, j, ic, jc, nb) if self.rayon_pole > 0 else None
-        for i, k in enumerate(lignes):
-            print(f"Déformation au point {j} : image {i + 1} / {len(lignes)}", end="\r")
-            ch = d.calculer(k)
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", RuntimeWarning)
-                Cm = np.nanmean(ch["C"][zone], axis=0)
-            E[k] = np.diag(0.5 * (Cm - np.eye(3)))
-            if np.isfinite(Cm[:2, :2]).all():
-                lam = np.sqrt(np.linalg.eigvalsh(Cm[:2, :2]))
-                self.eps_principales[k] = lam[1] - 1, lam[0] - 1
-            if pole is not None:
-                self._calculer_pole(d, ch, k, pole)
-        print()
+
+        # cache : lignes déjà calculées pour ce point avec les mêmes taches et les mêmes réglages
+        fait = np.zeros(nb, dtype=bool)
+        cle = None
+        if self.cache:
+            cle = self._cle_cache(d, j)
+            fait = self._lire_cache(j, cle, E, pole)
+            if self.cache_essai_complet:
+                lignes = range(nb)
+        a_faire = [k for k in lignes if not fait[k]]
+        if self.cache and fait.any():
+            print(f"Cache du point {j} : {int(fait.sum())} image(s) déjà calculée(s), {len(a_faire)} à calculer")
+        try:
+            for i, k in enumerate(a_faire):
+                print(f"Déformation au point {j} : image {i + 1} / {len(a_faire)}", end="\r")
+                ch = d.calculer(k)
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    Cm = np.nanmean(ch["C"][zone], axis=0)
+                E[k] = np.diag(0.5 * (Cm - np.eye(3)))
+                if np.isfinite(Cm[:2, :2]).all():
+                    lam = np.sqrt(np.linalg.eigvalsh(Cm[:2, :2]))
+                    self.eps_principales[k] = lam[1] - 1, lam[0] - 1
+                if pole is not None:
+                    self._calculer_pole(d, ch, k, pole)
+                fait[k] = True
+                if self.cache and (i + 1) % self.CACHE_TOUS_LES == 0:
+                    self._ecrire_cache(j, cle, fait, E, pole)      # sauvegarde régulière : un arrêt ne perd rien
+        finally:
+            if self.cache and a_faire:
+                self._ecrire_cache(j, cle, fait, E, pole)
+        if a_faire:
+            print()
         self.pole = pole
         return centre, E
+
+    # ----- cache des calculs au point de mesure -----
+
+    VERSION_CACHE = 1                  # à incrémenter si le calcul au point change (invalide les anciens caches)
+    CACHE_TOUS_LES = 100               # images calculées entre deux sauvegardes du cache
+    CLES_CACHE_POLE = ("lambda_1", "lambda_2", "kappa_1", "kappa_2", "ecart_rms")
+
+    def chemin_cache(self, j):
+        return self.dossier_sortie / "cache" / f"point_{j}.npz"
+
+    def _cle_cache(self, d, j):
+        """Empreinte de tout ce dont dépend le calcul au point : taches chargées (après exclusions et inversion
+        de z) et réglages (point, grille, interpolation, rayons). Indépendante de la pression et de la plage de
+        temps, qui ne servent qu'après."""
+        h = hashlib.sha1()
+        for a in (d.X, d.Y, d.Z):
+            h.update(np.ascontiguousarray(a, dtype=np.float64).tobytes())
+        reglages = (self.VERSION_CACHE, int(j), d.X.shape, d.taille_grille, d.interpolation, d.fonction_rbf,
+                    d.lissage, self.rayon_moyenne, self.rayon_pole, self.DEGRE_POLE, self.MIN_TACHES_COURBURE)
+        h.update(repr(reglages).encode())
+        return h.hexdigest()
+
+    def _lire_cache(self, j, cle, E, pole):
+        """Remplit E, eps_principales et les tableaux du pôle avec le cache du point j s'il est à jour.
+        Renvoie le masque des lignes déjà calculées (tout False si pas de cache valable)."""
+        nb = len(E)
+        fait = np.zeros(nb, dtype=bool)
+        chemin = self.chemin_cache(j)
+        if not chemin.is_file():
+            return fait
+        try:
+            with np.load(chemin, allow_pickle=False) as c:
+                if str(c["cle"]) != cle or c["fait"].shape != (nb,):
+                    print(f"Cache du point {j} périmé (taches ou réglages modifiés) : recalcul")
+                    return fait
+                if pole is not None and any(k not in c or c[k].shape != pole[k].shape for k in self.CLES_CACHE_POLE):
+                    print(f"Cache du point {j} sans la zone du pôle demandée : recalcul")
+                    return fait
+                fait = c["fait"].astype(bool)
+                E[fait] = c["E"][fait]
+                self.eps_principales[fait] = c["eps"][fait]
+                if pole is not None:
+                    for k in self.CLES_CACHE_POLE:
+                        pole[k][fait] = c[k][fait]
+        except Exception as e:                              # fichier tronqué ou illisible : on repart de zéro
+            print(f"Cache du point {j} illisible ({e}) : recalcul")
+            return np.zeros(nb, dtype=bool)
+        return fait
+
+    def _ecrire_cache(self, j, cle, fait, E, pole):
+        chemin = self.chemin_cache(j)
+        chemin.parent.mkdir(parents=True, exist_ok=True)
+        donnees = {"cle": np.array(cle), "fait": fait, "E": E, "eps": self.eps_principales}
+        if pole is not None:
+            donnees.update({k: pole[k] for k in self.CLES_CACHE_POLE})
+        tmp = chemin.with_name(chemin.stem + "_tmp.npz")
+        np.savez(tmp, **donnees)
+        os.replace(tmp, chemin)                             # remplacement atomique : jamais de cache à moitié écrit
 
     # ----- pôle du dôme -----
 
