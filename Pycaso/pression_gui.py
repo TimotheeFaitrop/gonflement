@@ -18,6 +18,7 @@ from Pycaso.pression_selection_point import choisir_point
 from Pycaso.pression_selection_temps import choisir_plage
 from Pycaso.pression_class import PressionUz, temps_image
 from Pycaso.reconstruction_class import Detect3D
+from Pycaso.capteur_pression import nom_capteur_par_defaut
 from Pycaso.style_gui import Style
 
 
@@ -95,7 +96,8 @@ class PressionGUI:
         self.v = {
             "dossier_essai": tk.StringVar(value=p.dossier_essai),
             "source": tk.StringVar(),
-            "fichier_pression": tk.StringVar(value=str(Path(p.dossier_essai) / p.fichier_pression)),
+            "fichier_pression": tk.StringVar(value=str(Path(p.dossier_essai)
+                                                         / nom_capteur_par_defaut(p.dossier_essai))),
             "colonne_temps": tk.StringVar(value=str(p.colonne_temps)),
             "colonne_pression": tk.StringVar(value=str(p.colonne_pression)),
             "colonne_debit_volumique": tk.StringVar(value="" if p.colonne_debit_volumique is None
@@ -265,10 +267,13 @@ class PressionGUI:
         _parcourir_essai(self.root, self.v["dossier_essai"], Detect3D.DOSSIER_PARCOURIR)
 
     def _suivre_essai(self, *_):
-        """Le fichier de pression suit le dossier de l'essai, sauf s'il a été modifié à la main."""
+        """Le fichier de pression suit le dossier de l'essai, sauf s'il a été modifié à la main.
+
+        Fichier proposé : data_ali.txt, ou gaz.csv s'il n'y a que lui dans l'essai.
+        """
         if self.v["fichier_pression"].get() == self._fichier_auto:
-            nom = Path(self._fichier_auto).name or "data_ali.txt"
-            self._fichier_auto = str(Path(self.v["dossier_essai"].get().strip() or ".") / nom)
+            dossier = self.v["dossier_essai"].get().strip() or "."
+            self._fichier_auto = str(Path(dossier) / nom_capteur_par_defaut(dossier))
             self.v["fichier_pression"].set(self._fichier_auto)
 
     def _parcourir_fichier(self):
@@ -385,6 +390,8 @@ class PressionGUI:
         try:
             t, pr = p.lire_pression()
             texte = f"✔ {len(t)} mesures, temps {t.min():.3g} à {t.max():.3g} s, pression {pr.min():.4g} à {pr.max():.4g}"
+            if p.format_gaz:
+                texte += f"  (format gaz.csv : keller_bar en {p.unite_pression}, colonnes et séparateur ignorés)"
             couleur = _VERT
             try:
                 dec = float(self.v["decalage_temps"].get().replace(",", "."))

@@ -225,7 +225,7 @@ class ChaineGUI:
         if pression:
             self._etat(8, f"✔ {pression.name} trouvé", Style.VERT, cocher=True)
         else:
-            self._etat(8, "data_ali.txt absent du dossier de l'essai (on pourra choisir un autre fichier "
+            self._etat(8, "ni data_ali.txt ni gaz.csv dans le dossier de l'essai (on pourra choisir un autre fichier "
                           "dans les réglages)", Style.ORANGE, cocher=False)
         self._dependances(1)
 

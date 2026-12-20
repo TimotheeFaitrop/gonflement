@@ -130,8 +130,9 @@ class EtatEssai:
         return sorted(res, key=lambda t: t[1], reverse=True)
 
     def fichier_pression(self):
-        f = self.dossier_essai / "data_ali.txt" if self.dossier_essai else None
-        return f if f is not None and f.is_file() else None
+        """data_ali.txt de l'essai, sinon gaz.csv ; None si aucun."""
+        from Pycaso.capteur_pression import fichier_capteur
+        return fichier_capteur(self.dossier_essai)
 
     def exclusions(self, source):
         """Résumé des taches exclues à la main pour une reconstruction."""

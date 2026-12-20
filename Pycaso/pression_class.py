@@ -33,6 +33,9 @@ Fichiers :
     <essai>/reconstruction/<source>/      X3d, Y3d, Z3d (entrée)
     <essai>/video_extenso_left/           images de l'essai : temps dans le nom (entrée)
     <essai>/data_ali.txt                  temps, pression du capteur (entrée)
+      ou <essai>/gaz.csv                  si data_ali.txt est absent : t_s, keller_bar (pression sous le dôme,
+                                          convertie de bar dans unite_pression), flow_mln_min (débit, mL normaux
+                                          par min) ; colonnes repérées par leur nom (voir capteur_pression.py)
     <essai>/pression/<source>/            pression_uz.txt (avec Exx, Eyy, Ezz au centre) et figures (sortie)
 """
 import glob
@@ -48,6 +51,7 @@ import numpy as np
 from Pycaso.deformation_class import Deformation
 from Pycaso.reconstruction_class import Detect3D
 from Pycaso.fichiers import chemin_libre
+from Pycaso.capteur_pression import FICHIER_ALI, est_fichier_gaz, fichier_capteur, lire_gaz
 
 FICHIER_CORRECTION = "correction_infos.json"      # présent dans une source corrigée (image 0 = état plat)
 
@@ -94,7 +98,9 @@ class PressionUz:
                  source=None,               # reconstruction (Lpform_4, Lpform_4_corrige...) ; None = la première
                  # --- Pression ---
                  fichier_pression="data_ali.txt",   # nom seul : dans le dossier de l'essai ; sinon chemin
-                                                    # absolu ou relatif au dossier d'exécution
+                                                    # absolu ou relatif au dossier d'exécution. data_ali.txt
+                                                    # absent : gaz.csv du même dossier. Un fichier gaz.csv est
+                                                    # lu par nom de colonne (colonnes et séparateur ignorés)
                  colonne_temps=0,
                  colonne_pression=1,
                  colonne_debit_volumique=2, # None (ou colonne absente du fichier) = pas tracé
@@ -205,9 +211,22 @@ class PressionUz:
 
     @property
     def chemin_pression(self):
-        """Nom seul (data_ali.txt) : dans le dossier de l'essai ; sinon le chemin tel quel."""
+        """Nom seul (data_ali.txt) : dans le dossier de l'essai ; sinon le chemin tel quel.
+
+        Si data_ali.txt n'existe pas, le gaz.csv du même dossier est pris à sa place.
+        """
         p = Path(self.fichier_pression)
-        return p if p.is_absolute() or p.parent != Path(".") else Path(self.dossier_essai) / p
+        p = p if p.is_absolute() or p.parent != Path(".") else Path(self.dossier_essai) / p
+        if p.name == FICHIER_ALI and not p.is_file():
+            autre = fichier_capteur(p.parent)
+            if autre is not None:
+                return autre
+        return p
+
+    @property
+    def format_gaz(self):
+        """Vrai si le fichier du capteur est au format gaz.csv (keller_bar, t_s, flow_mln_min)."""
+        return est_fichier_gaz(self.chemin_pression)
 
     @property
     def est_corrigee(self):
@@ -220,9 +239,13 @@ class PressionUz:
 
     def lire_pression(self):
         """(temps, pression) du capteur, triés par temps ; pression relative à la 1re mesure si demandé."""
-        donnees = np.loadtxt(self.chemin_pression, delimiter=self.separateur or None, skiprows=self.lignes_entete,
-                             ndmin=2)
-        t, p = donnees[:, self.colonne_temps], donnees[:, self.colonne_pression]
+        if self.format_gaz:
+            g = lire_gaz(self.chemin_pression, self.unite_pression)
+            t, p = g["t"], g["pression"]
+        else:
+            donnees = np.loadtxt(self.chemin_pression, delimiter=self.separateur or None,
+                                 skiprows=self.lignes_entete, ndmin=2)
+            t, p = donnees[:, self.colonne_temps], donnees[:, self.colonne_pression]
         if self.pression_relative:
             p = p - p[0]                                 # 1re mesure dans l'ordre du fichier, comme getuzpress
         ordre = np.argsort(t)
@@ -233,7 +256,19 @@ class PressionUz:
 
         Renvoie un dict : "t", "pression" (relative si demandé), et, si leur colonne existe,
         "debit_volumique", "debit_massique" ; "noms" : nom de chaque grandeur lu dans l'en-tête.
+        gaz.csv : pas de débit volumique ; flow_mln_min (mL normaux / min) est le débit massique.
         """
+        if self.format_gaz:
+            g = lire_gaz(self.chemin_pression, self.unite_pression)
+            t, p = g["t"], g["pression"]
+            if self.pression_relative:
+                p = p - p[0]
+            ordre = np.argsort(t)
+            res = {"t": t[ordre], "pression": p[ordre], "noms": {"pression": g["noms"]["pression"]}}
+            if "debit" in g:
+                res["debit_massique"] = g["debit"][ordre]
+                res["noms"]["debit_massique"] = g["noms"]["debit"]
+            return res
         donnees = np.loadtxt(self.chemin_pression, delimiter=self.separateur or None, skiprows=self.lignes_entete,
                              ndmin=2)
         entete = []
